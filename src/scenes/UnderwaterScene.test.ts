@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UnderwaterScene } from '@/scenes/UnderwaterScene';
 import type { SceneContext } from '@/engine/scene';
 import type { P5Like } from '@/engine/types';
+import { keyPosition } from '@/engine/keyboardGeometry';
 
 const NOOP_P5: Partial<P5Like> = {
   noStroke: () => {},
@@ -67,6 +68,7 @@ class RecordingP5 implements Partial<P5Like> {
 /** Follows p5's transform stack and reports how far down the canvas drawing actually lands. */
 class ExtentP5 implements Partial<P5Like> {
   maxY = -Infinity;
+  minY = Infinity;
   longestLine = 0;
   private matrix = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
   private stack: (typeof this.matrix)[] = [];
@@ -74,6 +76,7 @@ class ExtentP5 implements Partial<P5Like> {
 
   reset(): void {
     this.maxY = -Infinity;
+    this.minY = Infinity;
     this.longestLine = 0;
   }
 
@@ -83,6 +86,7 @@ class ExtentP5 implements Partial<P5Like> {
 
   private reach(x: number, y: number, radius: number): void {
     this.maxY = Math.max(this.maxY, this.canvasY(x, y) + radius);
+    this.minY = Math.min(this.minY, this.canvasY(x, y) - radius);
   }
 
   noStroke = () => {};
@@ -98,8 +102,13 @@ class ExtentP5 implements Partial<P5Like> {
     this.reach(x2, y2, this.weight / 2);
     this.longestLine = Math.max(this.longestLine, Math.hypot(x2 - x1, y2 - y1));
   };
-  ellipse = (x: number, y: number, w: number, h: number) => this.reach(x, y, Math.max(w, h) / 2);
-  rect = (x: number, y: number, w: number, h: number) => this.reach(x + w, y + h, 0);
+  // An ellipse's exact vertical half-extent once rotated, not its wider radius.
+  ellipse = (x: number, y: number, w: number, h: number) =>
+    this.reach(x, y, Math.hypot((w / 2) * this.matrix.b, (h / 2) * this.matrix.d));
+  rect = (x: number, y: number, w: number, h: number) => {
+    this.reach(x, y, 0);
+    this.reach(x + w, y + h, 0);
+  };
   triangle = (x1: number, y1: number, x2: number, y2: number, x3: number, y3: number) => {
     this.reach(x1, y1, 0);
     this.reach(x2, y2, 0);
@@ -157,6 +166,46 @@ function fishOf(scene: UnderwaterScene): FishInternal[] {
 
 function jellyfishOf(scene: UnderwaterScene): JellyfishInternal[] {
   return (scene as unknown as { jellyfish: JellyfishInternal[] }).jellyfish;
+}
+
+type BubbleInternal = { x: number; y: number; size: number; active: boolean };
+type SubmarineInternal = {
+  x: number;
+  y: number;
+  cruiseY: number;
+  heading: number;
+  waitFrames: number;
+  boost: number;
+};
+
+function bubblesOf(scene: UnderwaterScene): BubbleInternal[] {
+  return (scene as unknown as { bubbles: BubbleInternal[] }).bubbles;
+}
+
+function puffsOf(scene: UnderwaterScene): BubbleInternal[] {
+  return (scene as unknown as { puffs: BubbleInternal[] }).puffs;
+}
+
+function activePuffs(scene: UnderwaterScene): BubbleInternal[] {
+  return puffsOf(scene).filter((b) => b.active);
+}
+
+function submarineOf(scene: UnderwaterScene): SubmarineInternal {
+  const sub = (scene as unknown as { submarine: SubmarineInternal | null }).submarine;
+  if (!sub) throw new Error('no submarine');
+  return sub;
+}
+
+/** Brings the submarine into view mid-canvas, cruising at `cruiseY`. */
+function surfaceSubmarine(scene: UnderwaterScene, ctx: SceneContext, cruiseY: number): void {
+  const sub = submarineOf(scene);
+  sub.waitFrames = 0;
+  sub.x = ctx.width / 2;
+  sub.cruiseY = cruiseY;
+}
+
+function note(velocity: number, midi = 60) {
+  return { note: midi, name: 'n', velocity, raw: Math.round(velocity * 127), channel: 1 };
 }
 
 describe('UnderwaterScene', () => {
@@ -235,7 +284,7 @@ describe('UnderwaterScene', () => {
     expect(jelly.y).toBeLessThanOrEqual(visHeight - jelly.size * 2);
   });
 
-  it('never paints a creature into the band, at full population, speed and boost', () => {
+  it('never paints a creature, bubble or the submarine into the band, at full population, speed and boost', () => {
     let seed = 7;
     vi.spyOn(Math, 'random').mockImplementation(() => {
       seed = (seed * 16807) % 2147483647;
@@ -248,7 +297,13 @@ describe('UnderwaterScene', () => {
       width: 1600,
       height: 800,
       chromaKeyHeight: 800 / 3,
-      params: { fishCount: 40, jellyfishCount: 20, creatureSpeed: 3 },
+      params: {
+        fishCount: 40,
+        jellyfishCount: 20,
+        creatureSpeed: 3,
+        bubbleCount: 80,
+        submarine: true,
+      },
       drawCrystals: () => p.reset(), // everything measured from here on is a creature
     });
     const visHeight = ctx.height - ctx.chromaKeyHeight;
@@ -387,7 +442,7 @@ describe('UnderwaterScene', () => {
       width: 1600,
       height: 800,
       chromaKeyHeight: 800 / 3,
-      params: { fishCount: 0, jellyfishCount: 0 },
+      params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 0, submarine: false },
     });
     scene.setup(ctx);
     const visHeight = ctx.height - ctx.chromaKeyHeight;
@@ -395,9 +450,14 @@ describe('UnderwaterScene', () => {
     scene.draw(ctx);
 
     const bands = p.calls.filter((c) => c.name === 'rect').map((c) => c.args as number[]);
-    const fills = p.calls.filter((c) => c.name === 'fill').map((c) => c.args as number[]);
+    // Each band's color is the fill set just before it.
+    const fills: number[][] = [];
+    let lastFill: number[] = [];
+    for (const call of p.calls) {
+      if (call.name === 'fill') lastFill = call.args as number[];
+      if (call.name === 'rect') fills.push(lastFill);
+    }
     expect(bands.length).toBeLessThan(visHeight / 3);
-    expect(fills).toHaveLength(bands.length);
 
     let edge = 0;
     bands.forEach(([x, y, w, h], i) => {
@@ -458,6 +518,9 @@ describe('UnderwaterScene', () => {
 
     expect(fishOf(scene)).toHaveLength(0);
     expect(jellyfishOf(scene)).toHaveLength(0);
+    expect(bubblesOf(scene)).toHaveLength(0);
+    expect(puffsOf(scene)).toHaveLength(0);
+    expect((scene as unknown as { submarine: unknown }).submarine).toBeNull();
   });
 
   it('onNoteOn boosts the creature nearest the key position, scaled by velocity', () => {
@@ -488,5 +551,184 @@ describe('UnderwaterScene', () => {
 
     expect(fish.boost).toBeLessThan(boostAfterNoteOn);
     expect(fish.boost).toBeGreaterThan(0);
+  });
+  describe('bubbles', () => {
+    it('populates ambient bubbles from Bubble Count, and resizes them live', () => {
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 12 } });
+      scene.setup(ctx);
+      expect(bubblesOf(scene)).toHaveLength(12);
+
+      ctx.params = { ...ctx.params, bubbleCount: 3 };
+      scene.update(ctx);
+      expect(bubblesOf(scene)).toHaveLength(3);
+
+      ctx.params = { ...ctx.params, bubbleCount: 0 };
+      scene.update(ctx);
+      expect(bubblesOf(scene)).toHaveLength(0);
+    });
+
+    it('rises, and starts again from below the floor once it leaves the top', () => {
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 1 } });
+      scene.setup(ctx);
+      const visHeight = ctx.height - ctx.chromaKeyHeight;
+      const bubble = bubblesOf(scene)[0];
+
+      const before = bubble.y;
+      scene.update(ctx);
+      expect(bubble.y).toBeLessThan(before);
+
+      bubble.y = -bubble.size - 1;
+      scene.update(ctx);
+      expect(bubble.y).toBeGreaterThan(visHeight);
+      expect(bubblesOf(scene)).toHaveLength(1);
+    });
+
+    it("lets a puff of bubbles up from the played key's column, more for a harder note", () => {
+      const puffAfter = (velocity: number) => {
+        const scene = new UnderwaterScene();
+        const ctx = makeCtx({
+          params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 0, submarine: false },
+        });
+        scene.setup(ctx);
+        scene.onNoteOn(note(velocity, 60), ctx);
+        return { puffs: activePuffs(scene), ctx };
+      };
+
+      const soft = puffAfter(0).puffs;
+      const { puffs: hard, ctx } = puffAfter(1);
+      expect(hard.length).toBeGreaterThan(soft.length);
+      expect(soft.length).toBeGreaterThan(0);
+
+      const visHeight = ctx.height - ctx.chromaKeyHeight;
+      const column = keyPosition(60, ctx.width, visHeight).x;
+      for (const bubble of hard) {
+        expect(Math.abs(bubble.x - column)).toBeLessThanOrEqual(8);
+        expect(bubble.y).toBeGreaterThan(visHeight); // from below the floor, out of sight
+      }
+    });
+
+    it('recycles puff bubbles from a fixed pool, however many notes are played', () => {
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ params: { fishCount: 0, jellyfishCount: 0, submarine: false } });
+      scene.setup(ctx);
+      const pool = puffsOf(scene);
+      const poolSize = pool.length;
+
+      for (let i = 0; i < 200; i++) scene.onNoteOn(note(1, 36 + (i % 61)), ctx);
+      expect(puffsOf(scene)).toBe(pool);
+      expect(pool).toHaveLength(poolSize);
+
+      for (let i = 0; i < 3000; i++) scene.update(ctx);
+      expect(activePuffs(scene)).toHaveLength(0); // all rose out of the water and were freed
+    });
+  });
+
+  describe('submarine', () => {
+    it('waits offscreen, crosses to the far side, then comes back the other way', () => {
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 0 } });
+      scene.setup(ctx);
+      const sub = submarineOf(scene);
+      const heading = sub.heading;
+      const startX = sub.x;
+      expect(startX < 0 || startX > ctx.width).toBe(true);
+
+      let crossed = false;
+      let previousX = sub.x;
+      for (let i = 0; i < 5000 && sub.heading === heading; i++) {
+        scene.update(ctx);
+        if (sub.heading !== heading) break;
+        expect((sub.x - previousX) * heading).toBeGreaterThanOrEqual(0); // never backs up
+        if (sub.x > 0 && sub.x < ctx.width) crossed = true;
+        previousX = sub.x;
+      }
+
+      expect(crossed).toBe(true);
+      expect(sub.heading).toBe(-heading);
+      expect(sub.waitFrames).toBeGreaterThan(0);
+      // It re-enters from the side it just left.
+      expect(Math.sign(sub.x - ctx.width / 2)).toBe(-Math.sign(startX - ctx.width / 2));
+    });
+
+    it('trails bubbles from its propeller while it crosses', () => {
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 0 } });
+      scene.setup(ctx);
+      surfaceSubmarine(scene, ctx, 200);
+
+      for (let i = 0; i < 60; i++) scene.update(ctx);
+
+      const sub = submarineOf(scene);
+      const wake = activePuffs(scene);
+      expect(wake.length).toBeGreaterThan(0);
+      for (const bubble of wake) expect((bubble.x - sub.x) * sub.heading).toBeLessThan(0); // astern
+    });
+
+    it('lights up on any note, then fades', () => {
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ params: { fishCount: 0, jellyfishCount: 0 } });
+      scene.setup(ctx);
+      const sub = submarineOf(scene);
+
+      scene.onNoteOn(note(0.7), ctx);
+      expect(sub.boost).toBeCloseTo(0.7);
+      scene.onNoteOn(note(0.3), ctx); // a softer note does not dim it
+      expect(sub.boost).toBeCloseTo(0.7);
+
+      scene.update(ctx);
+      expect(sub.boost).toBeLessThan(0.7);
+      expect(sub.boost).toBeGreaterThan(0);
+    });
+
+    it('neither moves nor draws when the Submarine toggle is off', () => {
+      const run = (submarine: boolean) => {
+        const scene = new UnderwaterScene();
+        const p = new RecordingP5();
+        const ctx = makeCtx({
+          p: p as unknown as P5Like,
+          params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 0, submarine },
+        });
+        scene.setup(ctx);
+        surfaceSubmarine(scene, ctx, 200);
+        const x = submarineOf(scene).x;
+        scene.update(ctx);
+        scene.draw(ctx);
+        // The water's bands span the canvas; the hull's shading does not.
+        const hullRects = p.calls.filter((c) => c.name === 'rect' && c.args[2] !== ctx.width);
+        return { moved: submarineOf(scene).x !== x, drawn: hullRects.length > 0 };
+      };
+
+      expect(run(true)).toEqual({ moved: true, drawn: true });
+      expect(run(false)).toEqual({ moved: false, drawn: false });
+    });
+
+    it('keeps its periscope, glow and headlight inside the water at the ceiling and the floor', () => {
+      for (const cruiseY of [-1000, 10_000]) {
+        const scene = new UnderwaterScene();
+        const p = new ExtentP5();
+        const ctx = makeCtx({
+          p: p as unknown as P5Like,
+          width: 1600,
+          height: 800,
+          chromaKeyHeight: 800 / 3,
+          params: { fishCount: 0, jellyfishCount: 0, bubbleCount: 0 },
+          drawCrystals: () => p.reset(), // only the submarine is measured
+        });
+        const visHeight = ctx.height - ctx.chromaKeyHeight;
+        scene.setup(ctx);
+        surfaceSubmarine(scene, ctx, cruiseY);
+
+        for (let frame = 0; frame < 400; frame++) {
+          scene.update(ctx);
+          // Its wake bubbles are meant to rise out of the top; measure only the hull.
+          for (const bubble of puffsOf(scene)) bubble.active = false;
+          scene.draw(ctx);
+          expect(p.minY).toBeGreaterThanOrEqual(0);
+          expect(p.maxY).toBeLessThanOrEqual(visHeight);
+        }
+      }
+    });
   });
 });
