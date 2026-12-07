@@ -115,6 +115,33 @@ const DOME_LIFT = DOME_SIN.map((s) => Math.pow(s, 0.85));
 
 const BOOST_DECAY = 0.95;
 
+const DEFAULT_BUBBLE_COUNT = 30;
+const BUBBLE_MIN_SIZE = 2;
+const BUBBLE_MAX_SIZE = 6;
+/** Pooled bubbles for note puffs and the submarine's wake, so playing allocates nothing. */
+const PUFF_POOL_SIZE = 90;
+const PUFF_MIN_BUBBLES = 2;
+const PUFF_MAX_BUBBLES = 6;
+
+const SUB_LENGTH = 150;
+const SUB_HEIGHT = 40;
+const SUB_BOB = 5;
+const SUB_MIN_SPEED = 0.7;
+const SUB_MAX_SPEED = 1.1;
+/** Frames before the first crossing, and the pause offscreen between crossings. */
+const SUB_FIRST_WAIT = 60;
+const SUB_MIN_WAIT = 300;
+const SUB_MAX_WAIT = 720;
+/** A softened yellow, hazed toward the water so the submarine sits in it rather than on it. */
+const SUB_COLOR: RgbColor = [232, 186, 76];
+const SUB_HAZE = 0.15;
+/** The warm light behind its portholes, the one warm color in the water. */
+const SUB_LIGHT: RgbColor = [255, 196, 110];
+const SUB_GLOW = [1.5, 1.25];
+const SUB_PORTHOLES = [-0.2, 0.02, 0.24]; // along the hull, in lengths from centre
+const SUB_BEAM = [0.9, 0.65, 0.4]; // headlight wedges' reach, in lengths
+const SUB_NOSE_SEGMENTS = 10;
+
 function randomRange(min: number, max: number): number {
   return min + Math.random() * (max - min);
 }
@@ -871,6 +898,359 @@ function drawJellyfish(p: P5Like, jelly: Jellyfish): void {
   p.pop();
 }
 
+interface Bubble {
+  x: number;
+  y: number;
+  /** Diameter, px. */
+  size: number;
+  /** Upward speed, px per frame. */
+  rise: number;
+  wobblePhase: number;
+  wobbleRate: number;
+  /** Sideways wobble per frame, px. */
+  wobble: number;
+  /** A pooled puff bubble is drawn and moved only while active; ambient bubbles always are. */
+  active: boolean;
+}
+
+function newBubble(): Bubble {
+  return { x: 0, y: 0, size: 0, rise: 0, wobblePhase: 0, wobbleRate: 0, wobble: 0, active: false };
+}
+
+/** Starts a bubble at (x, y): small ones rise slowly, bigger ones faster, as real bubbles do. */
+function launchBubble(
+  bubble: Bubble,
+  x: number,
+  y: number,
+  minSize: number,
+  maxSize: number,
+): void {
+  bubble.x = x;
+  bubble.y = y;
+  bubble.size = randomRange(minSize, maxSize);
+  bubble.rise = 0.35 + bubble.size * randomRange(0.1, 0.16);
+  bubble.wobblePhase = randomRange(0, TWO_PI);
+  bubble.wobbleRate = randomRange(0.04, 0.09);
+  bubble.wobble = randomRange(0.15, 0.4);
+  bubble.active = true;
+}
+
+/** An ambient bubble anywhere in the water, or (`fromFloor`) just below the floor. */
+function spawnAmbientBubble(bounds: Bounds, fromFloor: boolean): Bubble {
+  const bubble = newBubble();
+  launchAmbientBubble(bubble, bounds, fromFloor);
+  return bubble;
+}
+
+function launchAmbientBubble(
+  bubble: Bubble,
+  { width, visHeight }: Bounds,
+  fromFloor: boolean,
+): void {
+  const y = fromFloor ? visHeight + BUBBLE_MAX_SIZE : randomRange(0, visHeight);
+  launchBubble(bubble, randomRange(0, width), y, BUBBLE_MIN_SIZE, BUBBLE_MAX_SIZE);
+}
+
+/** Rises with a sideways wobble (Nature of Code's oscillation, on a particle-system's pool). */
+function moveBubble(bubble: Bubble, speedScale: number): void {
+  bubble.wobblePhase += bubble.wobbleRate * speedScale;
+  bubble.x += Math.sin(bubble.wobblePhase) * bubble.wobble * speedScale;
+  bubble.y -= bubble.rise * speedScale;
+}
+
+/** Takes an idle bubble from the pool, or null when every bubble is already rising. */
+function idleBubble(pool: Bubble[]): Bubble | null {
+  for (const bubble of pool) if (!bubble.active) return bubble;
+  return null;
+}
+
+/**
+ * A pale rim and a glint, each pass sharing one style so a hundred bubbles cost
+ * two style changes. Below the floor a bubble is clipped by the band, so it is skipped.
+ */
+function drawBubbles(p: P5Like, ambient: Bubble[], puffs: Bubble[], visHeight: number): void {
+  p.noFill();
+  p.stroke(220, 240, 255, 120);
+  p.strokeWeight(1);
+  drawBubbleRims(p, ambient, visHeight);
+  drawBubbleRims(p, puffs, visHeight);
+  p.noStroke();
+  p.fill(255, 255, 255, 170);
+  drawBubbleGlints(p, ambient, visHeight);
+  drawBubbleGlints(p, puffs, visHeight);
+}
+
+function bubbleVisible(b: Bubble, visHeight: number): boolean {
+  return b.active && b.y < visHeight - b.size / 2;
+}
+
+function drawBubbleRims(p: P5Like, bubbles: Bubble[], visHeight: number): void {
+  for (const b of bubbles) {
+    if (bubbleVisible(b, visHeight)) p.ellipse(b.x, b.y, b.size, b.size);
+  }
+}
+
+function drawBubbleGlints(p: P5Like, bubbles: Bubble[], visHeight: number): void {
+  for (const b of bubbles) {
+    if (!bubbleVisible(b, visHeight)) continue;
+    const glint = Math.max(1, b.size * 0.3);
+    p.ellipse(b.x - b.size * 0.2, b.y - b.size * 0.2, glint, glint);
+  }
+}
+
+interface Submarine {
+  x: number;
+  y: number;
+  /** The depth it cruises at; it bobs about this. */
+  cruiseY: number;
+  /** 1 crossing rightward, -1 leftward. */
+  heading: number;
+  speed: number;
+  /** Frames left offscreen before the next crossing. */
+  waitFrames: number;
+  bobPhase: number;
+  propPhase: number;
+  /** Frames until the propeller's next bubble. */
+  wakeIn: number;
+  /** Normalized brightness of its lights from a note-on; decays toward 0 each frame. */
+  boost: number;
+}
+
+/** How far it paints above its centre: the periscope's top, plus its bob. */
+function submarineReachAbove(): number {
+  return SUB_HEIGHT * 1.5 + SUB_BOB;
+}
+
+/** How far it paints below: its glow, the deepest part, plus its bob. */
+function submarineReachBelow(): number {
+  return SUB_HEIGHT * SUB_GLOW[0] * 0.8 + SUB_BOB;
+}
+
+/** Just outside the edge it enters from, at a fresh depth. */
+function startCrossing(sub: Submarine, { width, visHeight }: Bounds): void {
+  const margin = SUB_LENGTH;
+  sub.x = sub.heading > 0 ? -margin : width + margin;
+  sub.cruiseY = clampVertical(
+    randomRange(visHeight * 0.15, visHeight * 0.6),
+    submarineReachAbove(),
+    submarineReachBelow(),
+    visHeight,
+  );
+  sub.y = sub.cruiseY;
+  sub.speed = randomRange(SUB_MIN_SPEED, SUB_MAX_SPEED);
+}
+
+function spawnSubmarine(bounds: Bounds): Submarine {
+  const sub: Submarine = {
+    x: 0,
+    y: 0,
+    cruiseY: 0,
+    heading: Math.random() < 0.5 ? 1 : -1,
+    speed: 0,
+    waitFrames: SUB_FIRST_WAIT,
+    bobPhase: randomRange(0, TWO_PI),
+    propPhase: 0,
+    wakeIn: 0,
+    boost: 0,
+  };
+  startCrossing(sub, bounds);
+  return sub;
+}
+
+/**
+ * Crosses from one side to the other, then waits offscreen and comes back the other
+ * way at a new depth. While crossing its propeller leaves a trail of bubbles.
+ */
+function updateSubmarine(
+  sub: Submarine,
+  bounds: Bounds,
+  speedScale: number,
+  puffs: Bubble[],
+): void {
+  sub.boost *= BOOST_DECAY;
+  if (sub.waitFrames > 0) {
+    sub.waitFrames -= speedScale;
+    return;
+  }
+
+  sub.x += sub.heading * sub.speed * speedScale;
+  sub.bobPhase += 0.02 * speedScale;
+  sub.propPhase += 0.35 * speedScale;
+  sub.cruiseY = clampVertical(
+    sub.cruiseY,
+    submarineReachAbove(),
+    submarineReachBelow(),
+    bounds.visHeight,
+  );
+  sub.y = sub.cruiseY + Math.sin(sub.bobPhase) * SUB_BOB;
+
+  sub.wakeIn -= speedScale;
+  if (sub.wakeIn <= 0) {
+    sub.wakeIn = randomRange(5, 12);
+    const bubble = idleBubble(puffs);
+    const propX = sub.x - sub.heading * SUB_LENGTH * 0.58;
+    if (bubble) launchBubble(bubble, propX, sub.y + randomRange(-3, 3), 2, 4.5);
+  }
+
+  const gone = sub.heading > 0 ? sub.x > bounds.width + SUB_LENGTH : sub.x < -SUB_LENGTH;
+  if (gone) {
+    sub.heading = -sub.heading;
+    sub.waitFrames = randomRange(SUB_MIN_WAIT, SUB_MAX_WAIT);
+    startCrossing(sub, bounds);
+  }
+}
+
+/** Mixes `color` a share `t` of the way toward `toward`. */
+function mixRgb(color: RgbColor, toward: RgbColor, t: number): RgbColor {
+  return [
+    color[0] + (toward[0] - color[0]) * t,
+    color[1] + (toward[1] - color[1]) * t,
+    color[2] + (toward[2] - color[2]) * t,
+  ];
+}
+
+/**
+ * A round-nosed hull tapering to the propeller, with a sail, periscope, portholes and
+ * a headlight; `f` mirrors every x so one outline serves both headings. Freehanded: no
+ * close match in the p5 examples or Nature of Code for a vehicle drawing.
+ *
+ * Styled like the creatures so it belongs in the same water: a translucent body hazed
+ * toward the water color, a dark back, a pale belly and a pale rim. Its only warm color
+ * is the porthole light, which a note brightens.
+ */
+function drawSubmarine(p: P5Like, sub: Submarine, water: RgbColor): void {
+  if (sub.waitFrames > 0) return;
+  const f = sub.heading;
+  const L = SUB_LENGTH;
+  const H = SUB_HEIGHT;
+  const half = H / 2;
+  const glow = sub.boost;
+  const [r, g, b] = mixRgb(SUB_COLOR, water, SUB_HAZE);
+  const pale = mixRgb([r, g, b], [255, 255, 255], 0.55);
+  const dark = mixRgb([r * 0.5, g * 0.48, b * 0.45], water, 0.25);
+  const [lr, lg, lb] = SUB_LIGHT;
+
+  p.push();
+  p.translate(sub.x, sub.y);
+
+  // Headlight: stacked faint wedges from the nose, brighter on a note.
+  p.noStroke();
+  p.fill(200, 235, 255, 5 + 16 * glow);
+  for (const reach of SUB_BEAM) {
+    p.triangle(
+      f * L * 0.5,
+      0,
+      f * (L * 0.5 + L * reach),
+      -H * reach,
+      f * (L * 0.5 + L * reach),
+      H * reach * 0.9,
+    );
+  }
+
+  // A soft glow around the hull, as around the creatures.
+  p.fill(r, g, b, 10 + 10 * glow);
+  for (const spread of SUB_GLOW) p.ellipse(0, 0, L * spread, H * spread * 1.6);
+
+  // Tail fins and propeller, behind the hull.
+  const tailX = -L * 0.5;
+  p.fill(r, g, b, 120);
+  p.stroke(pale[0], pale[1], pale[2], 120);
+  p.strokeWeight(Math.max(1, H * 0.04));
+  p.triangle(
+    f * (tailX + L * 0.05),
+    -half * 0.4,
+    f * (tailX - L * 0.04),
+    -half * 1.15,
+    f * (tailX + L * 0.16),
+    -half * 0.5,
+  );
+  p.triangle(
+    f * (tailX + L * 0.05),
+    half * 0.4,
+    f * (tailX - L * 0.04),
+    half * 1.15,
+    f * (tailX + L * 0.16),
+    half * 0.5,
+  );
+  p.noStroke();
+  const blade = H * 0.5 * Math.abs(Math.cos(sub.propPhase));
+  p.fill(pale[0], pale[1], pale[2], 110);
+  p.ellipse(f * (tailX - L * 0.07), 0, H * 0.12, Math.max(2, blade * 2));
+  p.fill(dark[0], dark[1], dark[2], 230);
+  p.ellipse(f * (tailX - L * 0.07), 0, H * 0.14, H * 0.14);
+
+  // Sail and periscope.
+  const sailBack = -L * 0.12;
+  const sailFront = L * 0.12;
+  p.stroke(pale[0], pale[1], pale[2], 150);
+  p.strokeWeight(Math.max(1.5, H * 0.05));
+  p.noFill();
+  p.beginShape();
+  p.vertex(f * L * 0.05, -half - H * 0.5);
+  p.vertex(f * L * 0.05, -half - H * 0.95);
+  p.vertex(f * L * 0.13, -half - H * 0.95);
+  p.endShape();
+  p.fill(dark[0], dark[1], dark[2], 215);
+  p.strokeWeight(Math.max(1, H * 0.04));
+  p.beginShape();
+  p.vertex(f * sailBack, -half * 0.6);
+  p.vertex(f * (sailBack + L * 0.04), -half - H * 0.5);
+  p.vertex(f * (sailFront - L * 0.03), -half - H * 0.5);
+  p.vertex(f * sailFront, -half * 0.6);
+  p.endShape('close');
+
+  // Hull, then a dark back, a pale belly and a top-lit sheen over it.
+  p.noStroke();
+  p.fill(r, g, b, 215);
+  traceSubHull(p, f, L, half);
+  p.fill(dark[0], dark[1], dark[2], 170);
+  p.rect(-L * 0.4, -half * 0.92, L * 0.8, half * 0.7, half * 0.35);
+  p.fill(pale[0], pale[1], pale[2], 95);
+  p.rect(-L * 0.36, half * 0.3, L * 0.72, half * 0.5, half * 0.25);
+  p.fill(255, 255, 255, 30);
+  p.rect(-L * 0.28, -half * 0.8, L * 0.5, half * 0.25, half * 0.12);
+  p.noFill();
+  p.stroke(pale[0], pale[1], pale[2], 165);
+  p.strokeWeight(Math.max(1, H * 0.045));
+  traceSubHull(p, f, L, half);
+
+  // Portholes: a dim warm light inside, glowing out into the water on a note.
+  const port = H * 0.3;
+  const portY = -half * 0.05;
+  p.noStroke();
+  p.fill(lr, lg, lb, 6 + 40 * glow);
+  for (const along of SUB_PORTHOLES) {
+    p.ellipse(f * L * along, portY, port * 2.6, port * 2.6);
+    p.ellipse(f * L * along, portY, port * 1.7, port * 1.7);
+  }
+  p.stroke(pale[0], pale[1], pale[2], 200);
+  p.strokeWeight(Math.max(1, H * 0.05));
+  p.fill(lr, lg, lb, 90 + 150 * glow);
+  for (const along of SUB_PORTHOLES) p.ellipse(f * L * along, portY, port, port);
+  p.noStroke();
+  p.fill(255, 255, 255, 90);
+  for (const along of SUB_PORTHOLES) {
+    p.ellipse(f * L * along - port * 0.18, portY - port * 0.18, port * 0.3, port * 0.3);
+  }
+
+  p.pop();
+}
+
+/** The hull's outline: a tapered tail, straight flanks, then a half-round nose. */
+function traceSubHull(p: P5Like, f: number, L: number, half: number): void {
+  const noseX = L * 0.5 - half;
+  p.beginShape();
+  p.vertex(f * -L * 0.5, -half * 0.45);
+  p.vertex(f * -L * 0.3, -half);
+  for (let i = 0; i <= SUB_NOSE_SEGMENTS; i++) {
+    const a = -PI / 2 + (PI * i) / SUB_NOSE_SEGMENTS;
+    p.vertex(f * (noseX + Math.cos(a) * half), Math.sin(a) * half);
+  }
+  p.vertex(f * -L * 0.3, half);
+  p.vertex(f * -L * 0.5, half * 0.45);
+  p.endShape('close');
+}
+
 /** Parses a `#RRGGBB` hex color; falls back to the default water color when malformed. */
 function hexToRgb(hex: string): RgbColor {
   const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
@@ -957,6 +1337,21 @@ export class UnderwaterScene implements Scene {
       step: 0.25,
     },
     {
+      key: 'bubbleCount',
+      label: 'Bubble Count',
+      type: 'range',
+      default: DEFAULT_BUBBLE_COUNT,
+      min: 0,
+      max: 80,
+      step: 1,
+    },
+    {
+      key: 'submarine',
+      label: 'Submarine',
+      type: 'toggle',
+      default: true,
+    },
+    {
       key: 'waterColor',
       label: 'Water Color',
       type: 'color',
@@ -966,15 +1361,22 @@ export class UnderwaterScene implements Scene {
 
   private fish: Fish[] = [];
   private jellyfish: Jellyfish[] = [];
+  private bubbles: Bubble[] = [];
+  private puffs: Bubble[] = [];
+  private submarine: Submarine | null = null;
   private frame = 0;
 
   setup(ctx: SceneContext): void {
     const bounds = boundsOf(ctx);
     const fishCount = Number(ctx.params.fishCount ?? DEFAULT_FISH_COUNT);
     const jellyfishCount = Number(ctx.params.jellyfishCount ?? DEFAULT_JELLYFISH_COUNT);
+    const bubbleCount = Number(ctx.params.bubbleCount ?? DEFAULT_BUBBLE_COUNT);
 
     this.fish = Array.from({ length: fishCount }, () => spawnFish(bounds));
     this.jellyfish = Array.from({ length: jellyfishCount }, () => spawnJellyfish(bounds));
+    this.bubbles = Array.from({ length: bubbleCount }, () => spawnAmbientBubble(bounds, false));
+    this.puffs = Array.from({ length: PUFF_POOL_SIZE }, newBubble);
+    this.submarine = spawnSubmarine(bounds);
     this.frame = 0;
   }
 
@@ -990,6 +1392,22 @@ export class UnderwaterScene implements Scene {
 
     for (const fish of this.fish) updateFish(fish, this.frame, bounds, speedScale);
     for (const jelly of this.jellyfish) updateJellyfish(jelly, bounds, speedScale);
+
+    const bubbleCount = Number(ctx.params.bubbleCount ?? DEFAULT_BUBBLE_COUNT);
+    resizePopulation(this.bubbles, bubbleCount, () => spawnAmbientBubble(bounds, true));
+    for (const bubble of this.bubbles) {
+      moveBubble(bubble, speedScale);
+      if (bubble.y < -bubble.size) launchAmbientBubble(bubble, bounds, true);
+    }
+    for (const puff of this.puffs) {
+      if (!puff.active) continue;
+      moveBubble(puff, speedScale);
+      if (puff.y < -puff.size) puff.active = false;
+    }
+
+    if (this.submarine && ctx.params.submarine !== false) {
+      updateSubmarine(this.submarine, bounds, speedScale, this.puffs);
+    }
   }
 
   draw(ctx: SceneContext): void {
@@ -1003,19 +1421,36 @@ export class UnderwaterScene implements Scene {
     // Draw the engine's Crystals here — after the water, before the creatures — so
     // they read as behind the fish/jellyfish (their placement in the original Scene).
     ctx.drawCrystals();
+    // The submarine reads as farther off than the creatures, so it goes behind them.
+    if (this.submarine && ctx.params.submarine !== false)
+      drawSubmarine(p, this.submarine, waterColor);
     for (const jelly of this.jellyfish) drawJellyfish(p, jelly);
     for (const fish of this.fish) drawFish(p, fish);
+    drawBubbles(p, this.bubbles, this.puffs, bounds.visHeight);
 
     p.pop();
   }
 
   onNoteOn(event: NoteEvent, ctx: SceneContext): void {
     const bounds = boundsOf(ctx);
-    // Crystals are spawned by the engine; the Scene only boosts the creature
-    // nearest the pressed key, scaled by velocity.
+    // Crystals are spawned by the engine; the Scene boosts the creature nearest the
+    // pressed key, scaled by velocity, and lets a puff of bubbles up from its column.
     const pos = keyPosition(event.note, bounds.width, bounds.visHeight);
     const nearest = findNearest<Fish | Jellyfish>(pos.x, pos.y, [...this.fish, ...this.jellyfish]);
     if (nearest) nearest.boost = event.velocity;
+
+    const puffCount = Math.round(
+      PUFF_MIN_BUBBLES + (PUFF_MAX_BUBBLES - PUFF_MIN_BUBBLES) * event.velocity,
+    );
+    for (let i = 0; i < puffCount; i++) {
+      const bubble = idleBubble(this.puffs);
+      if (!bubble) break;
+      const y = bounds.visHeight + BUBBLE_MAX_SIZE + i * BUBBLE_MAX_SIZE * 1.5;
+      launchBubble(bubble, pos.x + randomRange(-8, 8), y, 2.5, 7);
+    }
+
+    // Any note lights the submarine's portholes and headlight.
+    if (this.submarine) this.submarine.boost = Math.max(this.submarine.boost, event.velocity);
   }
 
   onNoteOff(): void {
@@ -1025,5 +1460,8 @@ export class UnderwaterScene implements Scene {
   teardown(): void {
     this.fish = [];
     this.jellyfish = [];
+    this.bubbles = [];
+    this.puffs = [];
+    this.submarine = null;
   }
 }
