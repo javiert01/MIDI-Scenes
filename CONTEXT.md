@@ -152,3 +152,9 @@ A selectable "empty" state in the Scene list: no Active Scene draws, leaving onl
 the background and the Overlays (Crystals, Piano Preview, Chroma Key). Chosen when
 composing a recording from the Overlays alone.
 _Avoid_: Blank, off (it is a first-class choice, remembered like any Scene).
+
+**Take**:
+One recorded performance, from the countdown to stop, that gives exactly one video.
+A Take is kept or discarded whole: a retake means discarding it and recording a new
+one, never editing it.
+_Avoid_: Recording (the act of making a Take, not the Take itself), clip, session.
