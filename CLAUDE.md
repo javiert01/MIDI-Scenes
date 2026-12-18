@@ -23,7 +23,7 @@ Requirements and elicitation questions for building a new Scene. See `docs/agent
 
 ### Performance
 
-CI runs the performance workbench on every PR. Before handing off a change to a
+CI runs the performance workbench on every PR that touches more than docs. Before handing off a change to a
 Scene, an Overlay or the engine's frame loop, run
 `npm run perf -- --base-ref origin/main --only <sceneId>`. If a Scene is meant to
 draw more, run `npm run perf:update` and commit `perf/baseline.json`. See

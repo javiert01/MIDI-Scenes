@@ -4,10 +4,22 @@
 # recorded baseline, or grows the shipped bundle too much.
 name: Performance
 
+# A change that touches only docs or agent tooling ships no code, so it skips
+# the run. Anything else in the change (even one source file) runs it in full.
 on:
   pull_request:
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.claude/**'
+      - '.agents/**'
   push:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.claude/**'
+      - '.agents/**'
   workflow_dispatch:
 
 permissions:
