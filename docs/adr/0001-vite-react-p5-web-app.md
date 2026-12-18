@@ -13,7 +13,9 @@ Prettier, and `@/` path aliases.
   user's Chrome; simplest to build and deploy.
 - **Electron desktop app.** Rejected for now — bundles Chromium so MIDI is bulletproof
   and it feels installable, but ~150MB and extra build machinery aren't justified while
-  the user runs it in Chrome. Revisit if wide distribution is wanted.
+  the user runs it in Chrome. Revisit if wide distribution is wanted. (Weighed for
+  recording in [ADR-0010](0010-recording-ships-in-the-web-app.md): the web app
+  still wins.)
 - **Tauri desktop app.** Rejected — on macOS its WebKit/Safari webview does **not**
   support Web MIDI, which would break the core feature unless MIDI were rewritten in
   Rust. Do not reach for Tauri here without solving that first.
