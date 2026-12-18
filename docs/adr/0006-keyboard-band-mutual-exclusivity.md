@@ -2,6 +2,9 @@
 
 Supersedes the Piano Preview / Chroma Key parts of ADR-0004.
 
+> Extended by ADR-0011: the Camera Feed joins the band as a fourth choice,
+> `none | piano | camera | chroma`.
+
 ADR-0004 gave the Piano Preview and the Chroma Key green each their own independent
 sidebar toggle. But both Overlays fill the *same* band at the canvas bottom — the
 Piano Preview is drawn last and covers the green (ADR-0004 render order) — so with

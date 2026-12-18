@@ -21,15 +21,16 @@ _Avoid_: Using it to mean the whole visualization. (A Crystal is *not* an Animat
 **Overlay**:
 An engine-owned visual layer drawn independently of the Active Scene, present
 regardless of which Scene runs (or whether none does). The Chroma Key band, the
-Piano Preview, and the Crystals are Overlays. Overlays coexist with any Scene and
-with No Scene; they are independent of each other too, except that the Piano Preview
-and the Chroma Key green share the Keyboard band and so are mutually exclusive.
+Piano Preview, the Camera Feed and the Crystals are Overlays. Overlays coexist with
+any Scene and with No Scene; they are independent of each other too, except that the
+Piano Preview, the Camera Feed and the Chroma Key green share the Keyboard band and
+so are mutually exclusive.
 _Avoid_: Scene (an Overlay is never selected from the Scene list), layer (too vague).
 
 **Crystal**:
 A note-reactive Overlay: a luminous glass rod that spawns at a pressed key's column,
 grows while the key is held, then falls and dissolves into Dust — staying within the
-visualization area, never entering the Chroma Key band. A hold long enough to reach
+visualization area, never entering the Keyboard band. A hold long enough to reach
 the floor sheds Dust too, at the gentler of the two rates. Its coloured body is dim
 enough for the Scene to show through, edged by a Rim and wrapped in a glow that
 deliberately spills past its own column, so a chord blooms as one mass of light
@@ -68,12 +69,27 @@ _Avoid_: Piano (it is a preview stand-in, not an instrument the user plays).
 
 **Keyboard band**:
 The shared band at the canvas bottom (the bottom third) that at most one Overlay
-fills at a time: the Piano Preview, the Chroma Key green, or nothing. Because the
-Piano Preview and the Chroma Key green occupy the same pixels, they are one
-mutually-exclusive choice — `none` / `piano` / `chroma` — chosen from a single
-sidebar selector, not two independent toggles. Defaults to the Piano Preview; a
+fills at a time: the Piano Preview, the Camera Feed, the Chroma Key green, or
+nothing. Because they occupy the same pixels, they are one mutually-exclusive
+choice chosen from a single sidebar selector, not independent toggles. Defaults to the Piano Preview; a
 legacy setup that had both on migrates to the Piano Preview.
 _Avoid_: Chroma Key band (the band is not the green; the green is one thing that can fill it).
+
+**Camera**:
+The one video input the user films the piano with: a webcam, a USB camera, or an
+iPhone used as a camera. Picked from a list, and it can come and go like a Device.
+_Avoid_: Webcam (an iPhone is a Camera too), video input, Device (a Device is a MIDI
+input).
+
+**Camera Feed**:
+An Overlay filling the Keyboard band with the Camera's live picture of the real
+piano and the pianist's hands, lined up so each real key sits below its Crystal's
+column. One of the Keyboard band choices; while chosen it is live on screen whether
+or not a Take is being recorded, so what the pianist sees is what a Take captures.
+Shown alone in the band, never with a key highlight over it. When the Camera gives
+no picture, the band says why rather than falling back to the Piano Preview. The real
+thing the Piano Preview stands in for.
+_Avoid_: Video, webcam, capture, hands camera (the hands are not always in shot).
 
 **Scene Registry**:
 The catalog of all available Scenes that the sidebar lists and the engine switches
