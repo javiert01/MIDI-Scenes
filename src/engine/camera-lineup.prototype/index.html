@@ -1,0 +1,344 @@
+<!doctype html>
+<!--
+  PROTOTYPE, throwaway. Answers "How should a pianist line up the camera footage
+  under the Crystals?" (javiert01/MIDI-Scenes#87). Three calibration variants,
+  switchable via ?variant=A|B|C and the floating bar; no persistence.
+  Open with `npm run dev`, then http://localhost:5173/src/engine/camera-lineup.prototype/
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Camera lineup (prototype)</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #111;
+        color: #e8e8ea;
+        font:
+          13px/1.4 system-ui,
+          -apple-system,
+          sans-serif;
+        display: grid;
+        grid-template-columns: 1fr 340px;
+        height: 100vh;
+        overflow: hidden;
+      }
+      #stage {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 12px 12px 64px;
+        min-width: 0;
+        min-height: 0;
+      }
+      #out,
+      #raw {
+        max-width: 100%;
+        max-height: 100%;
+        background: #000;
+        display: block;
+      }
+      #raw {
+        position: absolute;
+        inset: 12px 12px 64px;
+        width: calc(100% - 24px);
+        height: calc(100% - 76px);
+        max-width: none;
+        max-height: none;
+        display: none;
+        cursor: crosshair;
+      }
+      body.calibrating #raw {
+        display: block;
+      }
+      body.calibrating #out {
+        visibility: hidden;
+      }
+      #out.grab {
+        cursor: grab;
+      }
+      #panel {
+        background: #1b1b1e;
+        border-left: 1px solid #2c2c30;
+        overflow-y: auto;
+        padding: 12px 14px 80px;
+      }
+      h1 {
+        font-size: 14px;
+        margin: 0 0 2px;
+      }
+      h2 {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: #8b8b92;
+        margin: 16px 0 6px;
+      }
+      .sub {
+        color: #8b8b92;
+        margin: 0 0 8px;
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 4px 0;
+      }
+      label.col {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 2px;
+      }
+      select,
+      button,
+      input[type='range'] {
+        font: inherit;
+      }
+      select,
+      button {
+        background: #2a2a2e;
+        color: inherit;
+        border: 1px solid #3a3a40;
+        border-radius: 6px;
+        padding: 4px 8px;
+      }
+      button {
+        cursor: pointer;
+      }
+      button.primary {
+        background: #6d28d9;
+        border-color: #7c3aed;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      .hint {
+        color: #a3a3ab;
+        background: #232327;
+        border-radius: 6px;
+        padding: 8px;
+        margin: 6px 0;
+      }
+      pre#hud {
+        font:
+          11px/1.45 ui-monospace,
+          Menlo,
+          monospace;
+        background: #0e0e10;
+        padding: 8px;
+        border-radius: 6px;
+        white-space: pre-wrap;
+        margin: 0;
+      }
+      .vonly {
+        display: none;
+      }
+      body[data-variant='A'] .v-A,
+      body[data-variant='B'] .v-B,
+      body[data-variant='C'] .v-C {
+        display: block;
+      }
+      #switcher {
+        position: fixed;
+        left: calc((100% - 340px) / 2);
+        transform: translateX(-50%);
+        bottom: 14px;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        background: #fde047;
+        color: #111;
+        border-radius: 999px;
+        padding: 4px;
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5);
+        z-index: 10;
+        font-weight: 600;
+      }
+      #switcher button {
+        background: #111;
+        color: #fde047;
+        border: 0;
+        border-radius: 999px;
+        width: 30px;
+        height: 30px;
+        font-size: 15px;
+      }
+      #switcher span {
+        padding: 0 12px;
+        min-width: 300px;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body data-variant="A">
+    <div id="stage">
+      <canvas id="out"></canvas>
+      <canvas id="raw"></canvas>
+    </div>
+
+    <div id="panel">
+      <h1>Camera lineup <span style="color: #fde047">(prototype)</span></h1>
+      <p class="sub">Ticket #87, throwaway. Nothing is saved; a reload starts over.</p>
+
+      <h2>Camera</h2>
+      <div class="row">
+        <select id="camSel">
+          <option value="">Default camera</option>
+          <option value="test">Test pattern (no camera)</option>
+        </select>
+        <button id="camStart" class="primary">Start camera</button>
+      </div>
+      <div class="hint">
+        macOS: open Control Center → Video Effects while this runs, and try Center Stage, Portrait
+        and Reactions on and off. Do they move or decorate the picture here?
+      </div>
+
+      <h2>Key Range and band</h2>
+      <label
+        >Orientation
+        <select id="orient">
+          <option value="landscape">Landscape 1920×1080</option>
+          <option value="vertical">Vertical 1080×1920</option>
+        </select>
+      </label>
+      <label
+        >Preset
+        <select id="preset">
+          <option value="">(choose)</option>
+          <option value="C2-B6">5 octaves C2–B6 (default)</option>
+          <option value="C2-C6">49 keys C2–C6</option>
+          <option value="C2-C7">61 keys C2–C7</option>
+          <option value="E1-G7">76 keys E1–G7</option>
+          <option value="A0-C8">88 keys A0–C8</option>
+          <option value="C3-B5">3 octaves C3–B5</option>
+        </select>
+      </label>
+      <div class="row">
+        <label
+          >Lowest
+          <select id="lo"></select
+        ></label>
+        <label
+          >Highest
+          <select id="hi"></select
+        ></label>
+      </div>
+      <label><input type="checkbox" id="bandAuto" checked /> Band height from key shape</label>
+      <label class="col"
+        >Band height <span id="bandVal"></span
+        ><input type="range" id="bandPct" min="15" max="40" step="0.5" value="25"
+      /></label>
+
+      <h2>Checking it's right</h2>
+      <label
+        >Guides
+        <select id="guides">
+          <option value="lines">Key lines + back edge</option>
+          <option value="ghost">Ghost Piano Preview keys</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <label
+        ><input type="checkbox" id="lightKeys" checked /> Light held keys in the band (calibration
+        only)</label
+      >
+      <label
+        >Crystal sits
+        <select id="crystalPos">
+          <option value="app">where the app puts it today (left of the key)</option>
+          <option value="center">centred on the key</option>
+        </select>
+      </label>
+      <label
+        >Black keys
+        <select id="blackLayout">
+          <option value="app">app geometry (offset right)</option>
+          <option value="center">centred on the white-key gap</option>
+        </select>
+      </label>
+
+      <h2>Calibration</h2>
+      <div class="vonly v-A">
+        <div class="hint">
+          <b>A. Drag four corners.</b> Press Calibrate to see the whole camera frame. Drag the four
+          handles onto the filmed keys: back corners where the lowest and highest keys meet the
+          fallboard, front corners at their front edges. Then pick the Key Range above. Perspective
+          is corrected (WebGL).
+        </div>
+        <label
+          >Draw with
+          <select id="aRenderer">
+            <option value="gl">WebGL, corrects perspective</option>
+            <option value="2d">2D drawImage, ignores keystone (3 corners)</option>
+          </select>
+        </label>
+      </div>
+      <div class="vonly v-B">
+        <div class="hint">
+          <b>B. Slide the picture.</b> Pick the Key Range above, then drag the footage in the band
+          to move it, scroll to zoom, Shift+scroll to rotate, Alt+scroll to stretch the keys'
+          length, until the real keys sit in the guides. 2D drawImage only, so no perspective
+          correction.
+        </div>
+        <label class="col"
+          >Rotate <span id="bRotVal"></span
+          ><input type="range" id="bRot" min="-20" max="20" step="0.1" value="0"
+        /></label>
+        <label class="col"
+          >Stretch length <span id="bStretchVal"></span
+          ><input type="range" id="bStretch" min="0.3" max="3" step="0.01" value="1"
+        /></label>
+        <div class="row">
+          <label><input type="checkbox" id="bFlip" /> Mirror</label>
+          <label><input type="checkbox" id="bR180" /> Upside down</label>
+          <button id="bReset">Reset</button>
+        </div>
+      </div>
+      <div class="vonly v-C">
+        <div class="hint">
+          <b>C. Play, then click.</b> Press Calibrate and follow the steps: play the lowest and
+          highest keys you can see in full, then click the back corners of those two keys and a
+          point on the keys' front edge. The Key Range comes from what you played.
+        </div>
+      </div>
+      <div class="row">
+        <button id="calib" class="primary">Calibrate</button>
+        <button id="calibDone">Done</button>
+      </div>
+
+      <h2>Measurements</h2>
+      <pre id="hud">…</pre>
+      <div class="row" style="margin-top: 6px">
+        <label
+          >Pixel density
+          <select id="density">
+            <option value="1">1</option>
+            <option value="2">2</option>
+          </select></label
+        >
+        <button id="copy">Copy measurements</button>
+      </div>
+      <p class="sub" style="margin-top: 6px">
+        Band draw = CPU time to put the footage in the band (includes the WebGL texture upload in
+        A). Play notes on your MIDI keyboard: a Crystal falls in that note's column, and a lit key
+        shows in the band.
+      </p>
+    </div>
+
+    <div id="switcher">
+      <button id="prev" title="Previous variant (←)">←</button>
+      <span id="vlabel"></span>
+      <button id="next" title="Next variant (→)">→</button>
+    </div>
+
+    <script type="module" src="./page.js"></script>
+  </body>
+</html>
