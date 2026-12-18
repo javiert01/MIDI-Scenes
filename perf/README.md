@@ -3,7 +3,8 @@
 Keeps the visualizer fast as it grows. It plays scripted performances into every
 Scene in headless Chromium, measures what each frame costs, and fails when a
 change makes the app slower. It runs in CI on every pull request and every push
-to `main` (`.github/workflows/perf.yml`). The report shows up as a sticky PR
+to `main` (`.github/workflows/perf.yml`), except one that touches only Markdown,
+`docs/`, `.claude/` or `.agents/`. The report shows up as a sticky PR
 comment and in the job summary.
 
 ```bash
