@@ -68,12 +68,24 @@ column. One of the Keyboard band choices (the default); while shown it covers th
 _Avoid_: Piano (it is a preview stand-in, not an instrument the user plays).
 
 **Keyboard band**:
-The shared band at the canvas bottom (the bottom third) that at most one Overlay
-fills at a time: the Piano Preview, the Camera Feed, the Chroma Key green, or
+The shared band at the canvas bottom, about as tall as a real key at the Key Range's
+key width, that at most one Overlay fills at a time: the Piano Preview, the Camera Feed, the Chroma Key green, or
 nothing. Because they occupy the same pixels, they are one mutually-exclusive
 choice chosen from a single sidebar selector, not independent toggles. Defaults to the Piano Preview; a
 legacy setup that had both on migrates to the Piano Preview.
 _Avoid_: Chroma Key band (the band is not the green; the green is one thing that can fill it).
+
+**Key Range**:
+The span of real keys the band shows across its width, from a lowest to a highest
+white key: the filmed part of the instrument, not the instrument's full size. One
+Key Range positions everything placed by key: the Crystals, the Piano Preview's
+keys, the Virtual Input and the Scenes, whichever Keyboard band choice is showing.
+Set from the sidebar or by the Camera Feed's calibration, with standard boards (49,
+61, 76, 88 keys, and the 5-octave C2–B6) as starting points; at least two octaves,
+at most a full piano (A0–C8). Landscape and vertical each keep their own. A wider
+Key Range means narrower keys and so a shorter Keyboard band. A note outside the
+Key Range grows no Crystal and places nothing by its column; it still sounds.
+_Avoid_: Keyboard size (a pianist may film only part of an 88-key piano), octaves.
 
 **Camera**:
 The one video input the user films the piano with: a webcam, a USB camera, or an
@@ -157,10 +169,9 @@ _Avoid_: Preview Synth (the stand-in it replaced, ADR-0007), sampler (how it sou
 a Tone, not what it is), Overlay.
 
 **Chroma Key area**:
-The green-filled bottom third of the canvas, kept for compositing piano-hands
-footage under the visualization in a video editor. An Overlay filling the Keyboard
-band, mutually exclusive with the Piano Preview (which fills the same band and
-covers the green). Selected as the `chroma` Keyboard band choice.
+The green-filled Keyboard band, kept for compositing piano-hands footage under the
+visualization in a video editor. An Overlay, mutually exclusive with the Piano Preview
+(which fills the same band and covers the green). Selected as the `chroma` Keyboard band choice.
 _Avoid_: Green screen, mask.
 
 **No Scene**:
