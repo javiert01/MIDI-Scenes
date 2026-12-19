@@ -32,8 +32,20 @@ const S = {
   orient: 'landscape',
   density: 1,
   per: {
-    landscape: { lo: parseNote('C2'), hi: parseNote('B6'), bandAuto: true, bandPct: 25, ...freshVariantState() },
-    vertical: { lo: parseNote('C3'), hi: parseNote('B5'), bandAuto: true, bandPct: 25, ...freshVariantState() },
+    landscape: {
+      lo: parseNote('C2'),
+      hi: parseNote('B6'),
+      bandAuto: true,
+      bandPct: 25,
+      ...freshVariantState(),
+    },
+    vertical: {
+      lo: parseNote('C3'),
+      hi: parseNote('B5'),
+      bandAuto: true,
+      bandPct: 25,
+      ...freshVariantState(),
+    },
   },
   calibrating: false,
   held: new Map(), // note -> crystal
@@ -146,14 +158,23 @@ function squareToQuad([p0, p1, p2, p3]) {
   let g = 0;
   let h = 0;
   if (Math.abs(sx) > 1e-9 || Math.abs(sy) > 1e-9) {
-    const dx1 = p1.x - p2.x, dx2 = p3.x - p2.x, dy1 = p1.y - p2.y, dy2 = p3.y - p2.y;
+    const dx1 = p1.x - p2.x,
+      dx2 = p3.x - p2.x,
+      dy1 = p1.y - p2.y,
+      dy2 = p3.y - p2.y;
     const den = dx1 * dy2 - dx2 * dy1;
     g = (sx * dy2 - dx2 * sy) / den;
     h = (dx1 * sy - sx * dy1) / den;
   }
   return {
-    a: p1.x - p0.x + g * p1.x, b: p3.x - p0.x + h * p3.x, c: p0.x,
-    d: p1.y - p0.y + g * p1.y, e: p3.y - p0.y + h * p3.y, f: p0.y, g, h,
+    a: p1.x - p0.x + g * p1.x,
+    b: p3.x - p0.x + h * p3.x,
+    c: p0.x,
+    d: p1.y - p0.y + g * p1.y,
+    e: p3.y - p0.y + h * p3.y,
+    f: p0.y,
+    g,
+    h,
   };
 }
 const applyH = (H, u, v) => {
@@ -162,7 +183,8 @@ const applyH = (H, u, v) => {
 };
 
 function defaultCorners() {
-  const W = vw(), Hh = vh();
+  const W = vw(),
+    Hh = vh();
   return [
     { x: 0.08 * W, y: 0.35 * Hh },
     { x: 0.92 * W, y: 0.35 * Hh },
@@ -195,19 +217,28 @@ function bandToVideo(g) {
 /** A's 2D fallback: the affine fixed by back-left, back-right and front-left (keystone ignored). */
 function affineFromA(g, [bl, br, , fl]) {
   return new DOMMatrix([
-    (br.x - bl.x) / g.W, (br.y - bl.y) / g.W,
-    (fl.x - bl.x) / g.bh, (fl.y - bl.y) / g.bh,
-    bl.x, bl.y,
+    (br.x - bl.x) / g.W,
+    (br.y - bl.y) / g.W,
+    (fl.x - bl.x) / g.bh,
+    (fl.y - bl.y) / g.bh,
+    bl.x,
+    bl.y,
   ]);
 }
 /** C: back edge from P1 to P2, key length from the front-edge point's distance to that line. */
 function affineFromC(g, c) {
   if (!c.P1 || !c.P2 || !c.F) return null;
-  const dx = c.P2.x - c.P1.x, dy = c.P2.y - c.P1.y;
+  const dx = c.P2.x - c.P1.x,
+    dy = c.P2.y - c.P1.y;
   const len = Math.hypot(dx, dy);
-  let nx = -dy / len, ny = dx / len;
+  let nx = -dy / len,
+    ny = dx / len;
   let L = (c.F.x - c.P1.x) * nx + (c.F.y - c.P1.y) * ny;
-  if (L < 0) { nx = -nx; ny = -ny; L = -L; }
+  if (L < 0) {
+    nx = -nx;
+    ny = -ny;
+    L = -L;
+  }
   return new DOMMatrix([dx / g.W, dy / g.W, (L * nx) / g.bh, (L * ny) / g.bh, c.P1.x, c.P1.y]);
 }
 /** B: video px → band-local px. */
@@ -223,7 +254,10 @@ function bTransform(g) {
 
 // ---------- drawing the band ----------
 const stats = { band: [], frame: [], camFrames: 0, camFps: 0, lastFrameT: 0 };
-const push = (arr, v) => { arr.push(v); if (arr.length > 300) arr.shift(); };
+const push = (arr, v) => {
+  arr.push(v);
+  if (arr.length > 300) arr.shift();
+};
 const pct = (arr, q) => {
   if (!arr.length) return 0;
   const s = [...arr].sort((a, b) => a - b);
@@ -247,8 +281,12 @@ function drawBand(g) {
   }
   const t0 = performance.now();
   if (S.variant === 'A' && p.A && $('aRenderer').value === 'gl') {
-    const w = Math.round(g.W * d), h = Math.round(g.bh * d);
-    if (glc.width !== w || glc.height !== h) { glc.width = w; glc.height = h; }
+    const w = Math.round(g.W * d),
+      h = Math.round(g.bh * d);
+    if (glc.width !== w || glc.height !== h) {
+      glc.width = w;
+      glc.height = h;
+    }
     gl.viewport(0, 0, w, h);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
     const H = squareToQuad(p.A);
@@ -262,7 +300,11 @@ function drawBand(g) {
     if (S.variant === 'A' && p.A) M = affineFromA(g, p.A).inverse();
     else if (S.variant === 'B') M = bTransform(g);
     else if (S.variant === 'C') M = affineFromC(g, p.C)?.inverse() ?? null;
-    if (!M) M = new DOMMatrix().scale(g.W / vw(), g.bh / vh()); // uncalibrated: squash the whole frame in
+    if (!M) {
+      // uncalibrated: show the whole frame, letterboxed, so it doesn't look broken
+      const s = Math.min(g.W / vw(), g.bh / vh());
+      M = new DOMMatrix().translate((g.W - vw() * s) / 2, (g.bh - vh() * s) / 2).scale(s);
+    }
     ctx.beginPath();
     ctx.rect(0, g.top, g.W, g.bh);
     ctx.clip();
@@ -270,9 +312,23 @@ function drawBand(g) {
     ctx.drawImage(video, 0, 0);
   }
   push(stats.band, performance.now() - t0);
+  const lined = S.variant === 'A' ? p.Adone : S.variant === 'C' ? !!affineFromC(g, p.C) : true;
+  if (!lined) {
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    const msg = 'Not lined up yet: press Calibrate to fit your real keys under the Crystals';
+    ctx.font = `bold ${Math.max(16, g.bh * 0.08)}px system-ui`;
+    ctx.textAlign = 'center';
+    const w = ctx.measureText(msg).width + 40;
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect((g.W - w) / 2, g.top + g.bh / 2 - g.bh * 0.09, w, g.bh * 0.15);
+    ctx.fillStyle = '#fde047';
+    ctx.fillText(msg, g.W / 2, g.top + g.bh / 2 + g.bh * 0.02);
+  }
   ctx.restore();
 }
 
+/** Guide colour: magenta over a dark outline, so it reads on white keys and on black ones. */
+const GUIDE = '#ff2bd6';
 function drawGuides(g) {
   const mode = $('guides').value;
   if (mode === 'off') return;
@@ -290,26 +346,40 @@ function drawGuides(g) {
       ctx.strokeRect(r.x, 0, r.w, r.h);
     }
     ctx.fillStyle = '#000';
-    for (let n = P().lo; n <= P().hi; n++) if (!isWhite(n)) { const r = keyRect(g, n); ctx.fillRect(r.x, 0, r.w, r.h); }
+    for (let n = P().lo; n <= P().hi; n++)
+      if (!isWhite(n)) {
+        const r = keyRect(g, n);
+        ctx.fillRect(r.x, 0, r.w, r.h);
+      }
     ctx.globalAlpha = 1;
   } else {
-    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-    ctx.lineWidth = 1;
-    for (let i = 1; i < g.N; i++) {
-      ctx.beginPath();
-      ctx.moveTo(i * g.kw, 0);
-      ctx.lineTo(i * g.kw, g.bh);
-      ctx.stroke();
+    for (const [style, width] of [
+      ['rgba(0,0,0,0.85)', 4],
+      [GUIDE, 1.5],
+    ]) {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      for (let i = 1; i < g.N; i++) {
+        ctx.beginPath();
+        ctx.moveTo(i * g.kw, 0);
+        ctx.lineTo(i * g.kw, g.bh);
+        ctx.stroke();
+      }
     }
     ctx.fillStyle = 'rgba(255,255,255,0.25)';
-    for (let n = P().lo; n <= P().hi; n++) if (!isWhite(n)) { const r = keyRect(g, n); ctx.fillRect(r.x, 0, r.w, r.h); }
+    for (let n = P().lo; n <= P().hi; n++)
+      if (!isWhite(n)) {
+        const r = keyRect(g, n);
+        ctx.fillRect(r.x, 0, r.w, r.h);
+      }
   }
   ctx.fillStyle = '#fde047';
   ctx.font = `bold ${Math.max(12, g.kw * 0.38)}px system-ui`;
   ctx.textAlign = 'center';
-  for (const n of g.whites) if (n % 12 === 0 || n === P().lo || n === P().hi) {
-    ctx.fillText(noteName(n), whiteIndex(g, n) * g.kw + g.kw / 2, g.bh - g.kw * 0.35);
-  }
+  for (const n of g.whites)
+    if (n % 12 === 0 || n === P().lo || n === P().hi) {
+      ctx.fillText(noteName(n), whiteIndex(g, n) * g.kw + g.kw / 2, g.bh - g.kw * 0.35);
+    }
   ctx.strokeStyle = '#22d3ee';
   ctx.lineWidth = 3;
   ctx.beginPath();
@@ -339,8 +409,12 @@ function drawLitKeys(g) {
 // ---------- Crystals (stand-ins: grow from the top while held, fall to the floor) ----------
 function noteOn(n) {
   if (S.variant === 'C' && S.calibrating && captureCKey(n)) return;
+  if (S.variant === 'A' && S.calibrating && S.armedEnd) setEndFromKey(n);
   if (!inRange(n)) {
-    S.flash = { text: `${noteName(n)} is outside the Key Range: no Crystal`, until: performance.now() + 1500 };
+    S.flash = {
+      text: `${noteName(n)} is outside the Key Range: no Crystal`,
+      until: performance.now() + 1500,
+    };
     S.held.set(n, null);
     return;
   }
@@ -348,7 +422,15 @@ function noteOn(n) {
   const r = keyRect(g, n);
   const w = g.kw * 0.5;
   const x = $('crystalPos').value === 'app' ? r.x : r.x + r.w / 2 - w / 2;
-  const c = { n, x, w, y: 0, len: 2, held: true, color: x < g.W / 2 ? [170, 85, 255] : [255, 90, 20] };
+  const c = {
+    n,
+    x,
+    w,
+    y: 0,
+    len: 2,
+    held: true,
+    color: x < g.W / 2 ? [170, 85, 255] : [255, 90, 20],
+  };
   S.crystals.push(c);
   S.held.set(n, c);
 }
@@ -368,7 +450,8 @@ function drawCrystals(g) {
   ctx.rect(0, 0, g.W, g.top);
   ctx.clip();
   for (const c of S.crystals) {
-    if (c.held) c.len = Math.min(c.len + rate, g.top); else c.y += rate;
+    if (c.held) c.len = Math.min(c.len + rate, g.top);
+    else c.y += rate;
     const [r, gg, b] = c.color;
     ctx.fillStyle = `rgba(${r},${gg},${b},0.12)`;
     ctx.fillRect(c.x - c.w * 0.4, c.y, c.w * 1.8, c.len);
@@ -403,6 +486,32 @@ function rawPointer(e) {
   return { x: (e.clientX - r.left) * devicePixelRatio, y: (e.clientY - r.top) * devicePixelRatio };
 }
 
+function setEndFromKey(n) {
+  const p = P();
+  if (!isWhite(n)) {
+    S.flash = {
+      text: `${noteName(n)} is a black key: play the white key at the end`,
+      until: performance.now() + 1500,
+    };
+    return;
+  }
+  const lower = S.armedEnd === 'lo';
+  const lo = lower ? n : p.lo,
+    hi = lower ? p.hi : n;
+  if (WHITE_KEYS.filter((k) => k >= lo && k <= hi).length < 15) {
+    S.flash = { text: 'That would be under two octaves', until: performance.now() + 1500 };
+    return;
+  }
+  p.lo = lo;
+  p.hi = hi;
+  S.armedEnd = null;
+  syncRangeUi();
+  S.flash = {
+    text: `${lower ? 'Lowest' : 'Highest'} key set to ${noteName(n)}`,
+    until: performance.now() + 1500,
+  };
+}
+
 const C_STEPS = {
   lowKey: 'Play the LOWEST white key you can see in full on camera',
   highKey: 'Play the HIGHEST white key you can see in full on camera',
@@ -414,17 +523,27 @@ function captureCKey(n) {
   const c = P().C;
   if (c.step !== 'lowKey' && c.step !== 'highKey') return false;
   if (!isWhite(n)) {
-    S.flash = { text: `${noteName(n)} is a black key: play a white one`, until: performance.now() + 1500 };
+    S.flash = {
+      text: `${noteName(n)} is a black key: play a white one`,
+      until: performance.now() + 1500,
+    };
     return true;
   }
-  if (c.step === 'lowKey') { c.lowCaught = n; c.step = 'highKey'; }
-  else {
-    const lo = Math.min(c.lowCaught, n), hi = Math.max(c.lowCaught, n);
+  if (c.step === 'lowKey') {
+    c.lowCaught = n;
+    c.step = 'highKey';
+  } else {
+    const lo = Math.min(c.lowCaught, n),
+      hi = Math.max(c.lowCaught, n);
     if (WHITE_KEYS.filter((k) => k >= lo && k <= hi).length < 15) {
-      S.flash = { text: 'That’s under two octaves: play a higher key', until: performance.now() + 2000 };
+      S.flash = {
+        text: 'That’s under two octaves: play a higher key',
+        until: performance.now() + 2000,
+      };
       return true;
     }
-    P().lo = lo; P().hi = hi;
+    P().lo = lo;
+    P().hi = hi;
     syncRangeUi();
     c.step = 'P1';
   }
@@ -450,24 +569,57 @@ function drawRaw() {
   // predicted key boundaries, projected onto the raw frame
   const b2v = bandToVideo(g);
   if (b2v) {
-    rctx.lineWidth = 1 * dpr;
     for (let i = 0; i <= g.N; i++) {
-      const a = vidToRaw(b2v(i * g.kw, 0)), z = vidToRaw(b2v(i * g.kw, g.bh));
-      rctx.strokeStyle = i === 0 || i === g.N ? '#fde047' : 'rgba(255,255,255,0.6)';
-      rctx.beginPath(); rctx.moveTo(a.x, a.y); rctx.lineTo(z.x, z.y); rctx.stroke();
+      const a = vidToRaw(b2v(i * g.kw, 0)),
+        z = vidToRaw(b2v(i * g.kw, g.bh));
+      const end = i === 0 || i === g.N;
+      const octave = i < g.N && g.whites[i] % 12 === 0;
+      const wide = end || octave ? 2.5 : 1.5;
+      for (const [style, width] of [
+        ['rgba(0,0,0,0.85)', wide + 2.5],
+        [end ? '#fde047' : GUIDE, wide],
+      ]) {
+        rctx.strokeStyle = style;
+        rctx.lineWidth = width * dpr;
+        rctx.beginPath();
+        rctx.moveTo(a.x, a.y);
+        rctx.lineTo(z.x, z.y);
+        rctx.stroke();
+      }
+      if (octave || i === 0 || i === g.N - 1) {
+        const q = vidToRaw(b2v((i + 0.5) * g.kw, g.bh * 0.85));
+        rctx.font = `bold ${12 * dpr}px system-ui`;
+        rctx.textAlign = 'center';
+        rctx.lineWidth = 3 * dpr;
+        rctx.strokeStyle = '#000';
+        rctx.strokeText(noteName(g.whites[i]), q.x, q.y);
+        rctx.fillStyle = '#fde047';
+        rctx.fillText(noteName(g.whites[i]), q.x, q.y);
+        rctx.textAlign = 'start';
+      }
     }
     rctx.strokeStyle = '#22d3ee';
     rctx.lineWidth = 2.5 * dpr;
     rctx.beginPath();
-    for (let i = 0; i <= 20; i++) { const q = vidToRaw(b2v((i / 20) * g.W, 0)); i ? rctx.lineTo(q.x, q.y) : rctx.moveTo(q.x, q.y); }
+    for (let i = 0; i <= 20; i++) {
+      const q = vidToRaw(b2v((i / 20) * g.W, 0));
+      i ? rctx.lineTo(q.x, q.y) : rctx.moveTo(q.x, q.y);
+    }
     rctx.stroke();
     // held keys, projected
     for (const n of S.held.keys()) {
       if (!inRange(n)) continue;
       const r = keyRect(g, n);
-      const pts = [[r.x, 0], [r.x + r.w, 0], [r.x + r.w, r.h], [r.x, r.h]].map(([x, y]) => vidToRaw(b2v(x, y)));
+      const pts = [
+        [r.x, 0],
+        [r.x + r.w, 0],
+        [r.x + r.w, r.h],
+        [r.x, r.h],
+      ].map(([x, y]) => vidToRaw(b2v(x, y)));
       rctx.fillStyle = 'rgba(253,224,71,0.45)';
-      rctx.beginPath(); pts.forEach((q, i) => (i ? rctx.lineTo(q.x, q.y) : rctx.moveTo(q.x, q.y))); rctx.fill();
+      rctx.beginPath();
+      pts.forEach((q, i) => (i ? rctx.lineTo(q.x, q.y) : rctx.moveTo(q.x, q.y)));
+      rctx.fill();
     }
   }
 
@@ -477,51 +629,97 @@ function drawRaw() {
     p.A.forEach((pt, i) => {
       const q = vidToRaw(pt);
       rctx.fillStyle = i < 2 ? '#22d3ee' : '#f472b6';
-      rctx.beginPath(); rctx.arc(q.x, q.y, 9 * dpr, 0, Math.PI * 2); rctx.fill();
-      rctx.strokeStyle = '#000'; rctx.lineWidth = 2 * dpr; rctx.stroke();
-      rctx.fillStyle = '#fff'; rctx.font = `bold ${12 * dpr}px system-ui`;
-      rctx.fillText(labels[i], q.x + 12 * dpr, q.y + (i < 2 ? -10 : 18) * dpr);
+      rctx.beginPath();
+      rctx.arc(q.x, q.y, 9 * dpr, 0, Math.PI * 2);
+      rctx.fill();
+      rctx.strokeStyle = '#000';
+      rctx.lineWidth = 2 * dpr;
+      rctx.stroke();
+      rctx.fillStyle = '#fff';
+      rctx.font = `bold ${12 * dpr}px system-ui`;
+      const key =
+        i === 0 || i === 3 ? `${noteName(p.lo)} left edge` : `${noteName(p.hi)} right edge`;
+      rctx.fillText(
+        `${labels[i]} · ${key}`,
+        q.x +
+          (i === 1 || i === 2
+            ? -12 * dpr - rctx.measureText(`${labels[i]} · ${key}`).width
+            : 12 * dpr),
+        q.y + (i < 2 ? -10 : 18) * dpr,
+      );
     });
   }
   if (S.variant === 'C') {
     const c = p.C;
-    for (const [k, col] of [['P1', '#22d3ee'], ['P2', '#22d3ee'], ['F', '#f472b6']]) {
+    for (const [k, col] of [
+      ['P1', '#22d3ee'],
+      ['P2', '#22d3ee'],
+      ['F', '#f472b6'],
+    ]) {
       if (!c[k]) continue;
       const q = vidToRaw(c[k]);
       rctx.fillStyle = col;
-      rctx.beginPath(); rctx.arc(q.x, q.y, 7 * dpr, 0, Math.PI * 2); rctx.fill();
+      rctx.beginPath();
+      rctx.arc(q.x, q.y, 7 * dpr, 0, Math.PI * 2);
+      rctx.fill();
     }
   }
 
   // loupe while dragging or picking
   const picking = S.variant === 'C' && ['P1', 'P2', 'F'].includes(p.C.step);
   if (mouse && (drag || picking)) {
-    const R = 70 * dpr, Z = 4;
+    const R = 70 * dpr,
+      Z = 4;
     const v = rawToVid(mouse.x, mouse.y);
     const cx = mouse.x + R + 20 * dpr > raw.width ? mouse.x - R - 20 * dpr : mouse.x + R + 20 * dpr;
     const cy = Math.max(R, mouse.y - R - 20 * dpr);
     rctx.save();
-    rctx.beginPath(); rctx.arc(cx, cy, R, 0, Math.PI * 2); rctx.clip();
+    rctx.beginPath();
+    rctx.arc(cx, cy, R, 0, Math.PI * 2);
+    rctx.clip();
     const sw = (2 * R) / (rawFit.s * Z);
     rctx.drawImage(video, v.x - sw / 2, v.y - sw / 2, sw, sw, cx - R, cy - R, 2 * R, 2 * R);
-    rctx.strokeStyle = '#fde047'; rctx.lineWidth = 1 * dpr;
-    rctx.beginPath(); rctx.moveTo(cx - R, cy); rctx.lineTo(cx + R, cy); rctx.moveTo(cx, cy - R); rctx.lineTo(cx, cy + R); rctx.stroke();
+    rctx.strokeStyle = '#fde047';
+    rctx.lineWidth = 1 * dpr;
+    rctx.beginPath();
+    rctx.moveTo(cx - R, cy);
+    rctx.lineTo(cx + R, cy);
+    rctx.moveTo(cx, cy - R);
+    rctx.lineTo(cx, cy + R);
+    rctx.stroke();
     rctx.restore();
-    rctx.strokeStyle = '#fde047'; rctx.lineWidth = 2 * dpr;
-    rctx.beginPath(); rctx.arc(cx, cy, R, 0, Math.PI * 2); rctx.stroke();
+    rctx.strokeStyle = '#fde047';
+    rctx.lineWidth = 2 * dpr;
+    rctx.beginPath();
+    rctx.arc(cx, cy, R, 0, Math.PI * 2);
+    rctx.stroke();
   }
 
   // instruction
-  let msg = S.variant === 'A' ? 'Drag the four handles onto the filmed keys, then press Done' : '';
-  if (S.variant === 'C') msg = C_STEPS[p.C.step] ?? 'Calibrated. Play to check, then press Done (or Calibrate to redo)';
+  let msg = '';
+  if (S.variant === 'A') {
+    const g2 = geom();
+    msg = S.armedEnd
+      ? `Now play the key under the ${S.armedEnd === 'lo' ? 'LEFT' : 'RIGHT'} handles · Key Range ${noteName(p.lo)}–${noteName(p.hi)} (${g2.N} white keys)`
+      : `Drag each end's handles onto its key, then play that key · Key Range ${noteName(p.lo)}–${noteName(p.hi)} (${g2.N} white keys)`;
+  }
+  if (S.variant === 'C')
+    msg = C_STEPS[p.C.step] ?? 'Calibrated. Play to check, then press Done (or Calibrate to redo)';
   if (msg) {
-    rctx.font = `bold ${17 * dpr}px system-ui`;
+    rctx.font = `bold ${15 * dpr}px system-ui`;
     const w = rctx.measureText(msg).width + 24 * dpr;
     rctx.fillStyle = 'rgba(0,0,0,0.75)';
     rctx.fillRect((raw.width - w) / 2, rawFit.y + 10 * dpr, w, 32 * dpr);
     rctx.fillStyle = '#fde047';
     rctx.textAlign = 'center';
     rctx.fillText(msg, raw.width / 2, rawFit.y + 32 * dpr);
+    if (S.flash && performance.now() < S.flash.until) {
+      const fw = rctx.measureText(S.flash.text).width + 24 * dpr;
+      rctx.fillStyle = 'rgba(0,0,0,0.75)';
+      rctx.fillRect((raw.width - fw) / 2, rawFit.y + 48 * dpr, fw, 32 * dpr);
+      rctx.fillStyle = '#fff';
+      rctx.fillText(S.flash.text, raw.width / 2, rawFit.y + 70 * dpr);
+    }
     rctx.textAlign = 'start';
   }
 
@@ -530,18 +728,33 @@ function drawRaw() {
   const sy0 = (g.H - strip) * S.density;
   const pw = Math.min(raw.width - 16 * dpr, (rawFit.pipH * g.W) / strip);
   const ph = (pw * strip) / g.W;
-  const px = (raw.width - pw) / 2, py = raw.height - ph - 8 * dpr;
+  const px = (raw.width - pw) / 2,
+    py = raw.height - ph - 8 * dpr;
   rctx.drawImage(out, 0, sy0, out.width, strip * S.density, px, py, pw, ph);
-  rctx.strokeStyle = '#555'; rctx.lineWidth = 1; rctx.strokeRect(px, py, pw, ph);
+  rctx.strokeStyle = '#555';
+  rctx.lineWidth = 1;
+  rctx.strokeRect(px, py, pw, ph);
 }
 
 raw.addEventListener('pointerdown', (e) => {
   const m = rawPointer(e);
   const p = P();
   if (S.variant === 'A' && p.A) {
-    let best = -1, bd = 30 * devicePixelRatio;
-    p.A.forEach((pt, i) => { const q = vidToRaw(pt); const dd = Math.hypot(q.x - m.x, q.y - m.y); if (dd < bd) { bd = dd; best = i; } });
-    if (best >= 0) { drag = { i: best, ox: vidToRaw(p.A[best]).x - m.x, oy: vidToRaw(p.A[best]).y - m.y }; raw.setPointerCapture(e.pointerId); }
+    let best = -1,
+      bd = 30 * devicePixelRatio;
+    p.A.forEach((pt, i) => {
+      const q = vidToRaw(pt);
+      const dd = Math.hypot(q.x - m.x, q.y - m.y);
+      if (dd < bd) {
+        bd = dd;
+        best = i;
+      }
+    });
+    if (best >= 0) {
+      S.armedEnd = best === 0 || best === 3 ? 'lo' : 'hi';
+      drag = { i: best, ox: vidToRaw(p.A[best]).x - m.x, oy: vidToRaw(p.A[best]).y - m.y };
+      raw.setPointerCapture(e.pointerId);
+    }
   } else if (S.variant === 'C' && ['P1', 'P2', 'F'].includes(p.C.step)) {
     p.C[p.C.step] = rawToVid(m.x, m.y);
     p.C.step = { P1: 'P2', P2: 'F', F: null }[p.C.step];
@@ -551,8 +764,12 @@ raw.addEventListener('pointermove', (e) => {
   mouse = rawPointer(e);
   if (drag) P().A[drag.i] = rawToVid(mouse.x + drag.ox, mouse.y + drag.oy);
 });
-raw.addEventListener('pointerup', () => { drag = null; });
-raw.addEventListener('pointerleave', () => { mouse = null; });
+raw.addEventListener('pointerup', () => {
+  drag = null;
+});
+raw.addEventListener('pointerleave', () => {
+  mouse = null;
+});
 
 // ---------- B: direct manipulation on the output canvas ----------
 const outPoint = (e) => {
@@ -575,16 +792,22 @@ out.addEventListener('pointermove', (e) => {
   P().B.ty += q.y - bDrag.y;
   bDrag = q;
 });
-out.addEventListener('pointerup', () => { bDrag = null; });
-out.addEventListener('wheel', (e) => {
-  if (S.variant !== 'B') return;
-  e.preventDefault();
-  const b = P().B;
-  if (e.shiftKey) b.rot = Math.max(-20, Math.min(20, b.rot + (e.deltaY || e.deltaX) * 0.01));
-  else if (e.altKey) b.sy = Math.max(0.3, Math.min(3, b.sy * Math.exp(-e.deltaY * 0.002)));
-  else if (b.sc !== null) b.sc *= Math.exp(-e.deltaY * 0.0015);
-  syncBUi();
-}, { passive: false });
+out.addEventListener('pointerup', () => {
+  bDrag = null;
+});
+out.addEventListener(
+  'wheel',
+  (e) => {
+    if (S.variant !== 'B') return;
+    e.preventDefault();
+    const b = P().B;
+    if (e.shiftKey) b.rot = Math.max(-20, Math.min(20, b.rot + (e.deltaY || e.deltaX) * 0.01));
+    else if (e.altKey) b.sy = Math.max(0.3, Math.min(3, b.sy * Math.exp(-e.deltaY * 0.002)));
+    else if (b.sc !== null) b.sc *= Math.exp(-e.deltaY * 0.0015);
+    syncBUi();
+  },
+  { passive: false },
+);
 
 // ---------- main loop ----------
 function frame(t) {
@@ -620,13 +843,19 @@ function countVideoFrames() {
   stats.camFrames++;
   video.requestVideoFrameCallback(countVideoFrames);
 }
-setInterval(() => { stats.camFps = stats.camFrames; stats.camFrames = 0; }, 1000);
+setInterval(() => {
+  stats.camFps = stats.camFrames;
+  stats.camFrames = 0;
+}, 1000);
 
 function hudText() {
   const g = geom();
   const track = stream?.getVideoTracks()[0];
   const st = track?.getSettings() ?? {};
-  const renderer = S.variant === 'A' && P().A && $('aRenderer').value === 'gl' ? 'WebGL quad → drawImage' : '2D drawImage + transform';
+  const renderer =
+    S.variant === 'A' && P().A && $('aRenderer').value === 'gl'
+      ? 'WebGL quad → drawImage'
+      : '2D drawImage + transform';
   return [
     `variant      ${S.variant} (${VARIANTS.find((v) => v.key === S.variant).name})`,
     `camera       ${track?.label ?? '—'}`,
@@ -642,12 +871,17 @@ function hudText() {
     `browser      ${navigator.userAgent.match(/(Chrome|Edg|OPR)\/[\d.]+/g)?.join(' ') ?? navigator.userAgent}`,
   ].join('\n');
 }
-setInterval(() => { $('hud').textContent = hudText(); $('bandVal').textContent = `${((geom().bh / geom().H) * 100).toFixed(1)}%`; }, 250);
+setInterval(() => {
+  $('hud').textContent = hudText();
+  $('bandVal').textContent = `${((geom().bh / geom().H) * 100).toFixed(1)}%`;
+}, 250);
 $('copy').onclick = () => navigator.clipboard.writeText(hudText());
 
 // ---------- camera ----------
 async function listCameras(selectId) {
-  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter(
+    (d) => d.kind === 'videoinput',
+  );
   $('camSel').innerHTML =
     devs.map((d) => `<option value="${d.deviceId}">${d.label || 'Camera'}</option>`).join('') +
     '<option value="test">Test pattern (no camera)</option>';
@@ -656,23 +890,46 @@ async function listCameras(selectId) {
 /** A fake camera: a tilted, keystoned C2–B6 keyboard drawn in perspective, for checking without a camera. */
 function testPatternStream() {
   const c = document.createElement('canvas');
-  c.width = 1920; c.height = 1080;
+  c.width = 1920;
+  c.height = 1080;
   const x = c.getContext('2d');
-  const H = squareToQuad([{ x: 260, y: 420 }, { x: 1700, y: 360 }, { x: 1830, y: 640 }, { x: 150, y: 700 }]);
+  const H = squareToQuad([
+    { x: 260, y: 420 },
+    { x: 1700, y: 360 },
+    { x: 1830, y: 640 },
+    { x: 150, y: 700 },
+  ]);
   const whites = WHITE_KEYS.filter((n) => n >= 36 && n <= 95);
   const quad = (u0, u1, v0, v1) => {
     const pts = [applyH(H, u0, v0), applyH(H, u1, v0), applyH(H, u1, v1), applyH(H, u0, v1)];
-    x.beginPath(); pts.forEach((p, i) => (i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y))); x.closePath();
+    x.beginPath();
+    pts.forEach((p, i) => (i ? x.lineTo(p.x, p.y) : x.moveTo(p.x, p.y)));
+    x.closePath();
   };
   const draw = () => {
-    x.fillStyle = '#5b4636'; x.fillRect(0, 0, 1920, 1080);
-    x.fillStyle = '#222'; quad(-0.02, 1.02, -0.35, 0); x.fill();
-    whites.forEach((n, i) => { quad(i / 35, (i + 1) / 35, 0, 1); x.fillStyle = '#f4f1ea'; x.fill(); x.strokeStyle = '#777'; x.lineWidth = 2; x.stroke(); });
-    for (let n = 36; n <= 95; n++) if (!isWhite(n)) {
-      const i = whites.indexOf(n - 1);
-      quad((i + 0.7) / 35, (i + 1.3) / 35, 0, 0.62); x.fillStyle = '#111'; x.fill();
-    }
-    x.fillStyle = '#fff'; x.font = '28px system-ui'; x.fillText(`test pattern ${new Date().toLocaleTimeString()}`, 30, 50);
+    x.fillStyle = '#5b4636';
+    x.fillRect(0, 0, 1920, 1080);
+    x.fillStyle = '#222';
+    quad(-0.02, 1.02, -0.35, 0);
+    x.fill();
+    whites.forEach((n, i) => {
+      quad(i / 35, (i + 1) / 35, 0, 1);
+      x.fillStyle = '#f4f1ea';
+      x.fill();
+      x.strokeStyle = '#777';
+      x.lineWidth = 2;
+      x.stroke();
+    });
+    for (let n = 36; n <= 95; n++)
+      if (!isWhite(n)) {
+        const i = whites.indexOf(n - 1);
+        quad((i + 0.7) / 35, (i + 1.3) / 35, 0, 0.62);
+        x.fillStyle = '#111';
+        x.fill();
+      }
+    x.fillStyle = '#fff';
+    x.font = '28px system-ui';
+    x.fillText(`test pattern ${new Date().toLocaleTimeString()}`, 30, 50);
   };
   draw();
   setInterval(draw, 1000 / 30);
@@ -691,7 +948,12 @@ async function startCamera() {
   const deviceId = $('camSel').value || undefined;
   stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { deviceId: deviceId ? { exact: deviceId } : undefined, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    video: {
+      deviceId: deviceId ? { exact: deviceId } : undefined,
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
+      frameRate: { ideal: 30 },
+    },
   });
   video.srcObject = stream;
   await video.play();
@@ -699,7 +961,12 @@ async function startCamera() {
   await listCameras(stream.getVideoTracks()[0].getSettings().deviceId);
   stats.band.length = 0;
 }
-$('camStart').onclick = () => startCamera().catch((e) => alert(`Camera: ${e.name}: ${e.message}`));
+$('camStart').onclick = () =>
+  startCamera()
+    .then(() => {
+      if (S.variant === 'A' && !P().Adone) setCalibrating(true);
+    })
+    .catch((e) => alert(`Camera: ${e.name}: ${e.message}`));
 $('camSel').onchange = () => stream && startCamera();
 navigator.mediaDevices.addEventListener('devicechange', () => listCameras($('camSel').value));
 
@@ -733,9 +1000,12 @@ function syncRangeUi() {
 }
 function syncBUi() {
   const b = P().B;
-  $('bRot').value = b.rot; $('bRotVal').textContent = `${b.rot.toFixed(1)}°`;
-  $('bStretch').value = b.sy; $('bStretchVal').textContent = `×${b.sy.toFixed(2)}`;
-  $('bFlip').checked = b.flip; $('bR180').checked = b.r180;
+  $('bRot').value = b.rot;
+  $('bRotVal').textContent = `${b.rot.toFixed(1)}°`;
+  $('bStretch').value = b.sy;
+  $('bStretchVal').textContent = `×${b.sy.toFixed(2)}`;
+  $('bFlip').checked = b.flip;
+  $('bR180').checked = b.r180;
 }
 $('preset').onchange = () => {
   if (!$('preset').value) return;
@@ -744,22 +1014,55 @@ $('preset').onchange = () => {
   syncRangeUi();
   $('preset').value = '';
 };
-$('lo').onchange = () => { P().lo = Math.min(Number($('lo').value), P().hi - 1); syncRangeUi(); };
-$('hi').onchange = () => { P().hi = Math.max(Number($('hi').value), P().lo + 1); syncRangeUi(); };
+$('lo').onchange = () => {
+  P().lo = Math.min(Number($('lo').value), P().hi - 1);
+  syncRangeUi();
+};
+$('hi').onchange = () => {
+  P().hi = Math.max(Number($('hi').value), P().lo + 1);
+  syncRangeUi();
+};
 $('bandAuto').onchange = () => {
   if (!$('bandAuto').checked) P().bandPct = Number(geom().autoPct.toFixed(1));
   P().bandAuto = $('bandAuto').checked;
   syncRangeUi();
 };
-$('bandPct').oninput = () => { P().bandPct = Number($('bandPct').value); };
-$('orient').onchange = () => { S.orient = $('orient').value; sizeOut(); syncRangeUi(); syncBUi(); S.crystals = []; };
-$('density').onchange = () => { S.density = Number($('density').value); sizeOut(); stats.band.length = 0; };
-$('bRot').oninput = () => { P().B.rot = Number($('bRot').value); syncBUi(); };
-$('bStretch').oninput = () => { P().B.sy = Number($('bStretch').value); syncBUi(); };
-$('bFlip').onchange = () => { P().B.flip = $('bFlip').checked; };
-$('bR180').onchange = () => { P().B.r180 = $('bR180').checked; };
-$('bReset').onclick = () => { P().B = freshVariantState().B; syncBUi(); };
-$('aRenderer').onchange = () => { stats.band.length = 0; };
+$('bandPct').oninput = () => {
+  P().bandPct = Number($('bandPct').value);
+};
+$('orient').onchange = () => {
+  S.orient = $('orient').value;
+  sizeOut();
+  syncRangeUi();
+  syncBUi();
+  S.crystals = [];
+};
+$('density').onchange = () => {
+  S.density = Number($('density').value);
+  sizeOut();
+  stats.band.length = 0;
+};
+$('bRot').oninput = () => {
+  P().B.rot = Number($('bRot').value);
+  syncBUi();
+};
+$('bStretch').oninput = () => {
+  P().B.sy = Number($('bStretch').value);
+  syncBUi();
+};
+$('bFlip').onchange = () => {
+  P().B.flip = $('bFlip').checked;
+};
+$('bR180').onchange = () => {
+  P().B.r180 = $('bR180').checked;
+};
+$('bReset').onclick = () => {
+  P().B = freshVariantState().B;
+  syncBUi();
+};
+$('aRenderer').onchange = () => {
+  stats.band.length = 0;
+};
 
 function setCalibrating(on) {
   if (S.variant === 'B') on = false; // B adjusts in place
@@ -768,11 +1071,15 @@ function setCalibrating(on) {
 }
 $('calib').onclick = () => {
   if (S.variant === 'C') Object.assign(P().C, { step: 'lowKey', P1: null, P2: null, F: null });
-  if (S.variant === 'B') { $('guides').value = $('guides').value === 'off' ? 'lines' : $('guides').value; return; }
+  if (S.variant === 'B') {
+    $('guides').value = $('guides').value === 'off' ? 'lines' : $('guides').value;
+    return;
+  }
   setCalibrating(true);
 };
 $('calibDone').onclick = () => {
   if (S.variant === 'C' && P().C.step) P().C.step = null;
+  if (S.variant === 'A' && S.calibrating) P().Adone = true;
   setCalibrating(false);
 };
 
