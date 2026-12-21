@@ -350,8 +350,8 @@ function render(c, d, g, Tv, glOk, withHud) {
 // ---------- the ring of rectified band frames (for B and D) ----------
 // Each camera frame, as first drawn into the page, is copied (downscaled) with
 // the page-frame time it appeared at: the same clock the delayed Crystals use.
-const RING_N = 48,
-  RW = 1280;
+const RING_N = 40,
+  RW = 1920;
 const ring = [];
 let ringI = 0;
 function ringPush(t, g) {
@@ -396,9 +396,9 @@ function analysePress(on, n, off) {
   const g = geom();
   // the camera lags, so footage of the release can't show before the note-off:
   // search for the press only in frames drawn before it
-  const limit = Math.min(320, off === null ? 320 : off - on + 15);
+  const limit = Math.min(650, off === null ? 650 : off - on + 15);
   if (limit < 60) return { on, n, err: 'press too short: hold each one about half a second' };
-  const es = ringRange(on - 250, on + 450);
+  const es = ringRange(on - 100, on + 700);
   if (es.length < 6) return { on, n, err: 'too few camera frames' };
   const grays = es.map((e) => keyGray(e, g, n));
   const trace = es.map((e, k) => ({
@@ -409,7 +409,7 @@ function analysePress(on, n, off) {
   let peakK = -1,
     peak = 0;
   trace.forEach((p, k) => {
-    if (k && p.dt <= limit && p.motion > peak) {
+    if (k && p.dt >= 0 && p.dt <= limit && p.motion > peak) {
       peak = p.motion;
       peakK = k;
     }
@@ -423,8 +423,8 @@ function analysePress(on, n, off) {
       downK = k - 1;
       break;
     }
-  const maxC = Math.max(...trace.filter((p) => p.dt <= limit).map((p) => p.change));
-  const onsetK = trace.findIndex((p) => p.change >= 0.5 * maxC);
+  const maxC = Math.max(...trace.filter((p) => p.dt >= 0 && p.dt <= limit).map((p) => p.change));
+  const onsetK = trace.findIndex((p) => p.dt >= 0 && p.change >= 0.5 * maxC);
   return {
     on,
     n,
@@ -453,7 +453,7 @@ function autoOnNote(n, on) {
   if (!S.lined) return flash('Line up the camera first (Calibrate)');
   if (a.target === null) a.target = n;
   if (n !== a.target) return flash(`Play the same key: ${noteName(a.target)}`);
-  if (on - a.lastOn < 600) return flash('A little slower: about once a second');
+  if (on - a.lastOn < 900) return flash('A little slower: about once a second');
   a.lastOn = on;
   setTimeout(() => {
     if (!a.running) return;
@@ -466,7 +466,7 @@ function autoOnNote(n, on) {
       flash(`Camera delay set to ${r.D} ms`, 2500);
     }
     syncAutoUi();
-  }, 520);
+  }, 760);
 }
 function syncAutoUi() {
   const a = S.auto;
@@ -490,11 +490,11 @@ function drawTraces() {
     ch = cv.height;
   c.fillStyle = '#0e0e10';
   c.fillRect(0, 0, cw, ch);
-  const X = (dt) => ((dt + 250) / 700) * cw;
+  const X = (dt) => ((dt + 100) / 800) * cw;
   c.strokeStyle = '#333';
   c.fillStyle = '#777';
   c.font = '18px system-ui';
-  for (let dt = -200; dt <= 400; dt += 100) {
+  for (let dt = -100; dt <= 700; dt += 100) {
     c.beginPath();
     c.moveTo(X(dt), 0);
     c.lineTo(X(dt), ch);
@@ -538,57 +538,130 @@ function drawTraces() {
 }
 
 // ---------- D: pick the frame ----------
+// Round 2: a big view of the selected frame beside the one before it, an
+// optional "what moved" tint, arrow keys to step, and the automatic reading
+// pre-selected as a suggestion for the pianist to confirm or change.
+const strip = { es: [], sel: 0, on: 0, n: 0, guess: -1, x0: 0, cropW: 0 };
 function pickOnNote(n, on) {
   const p = S.pick;
   if (!S.lined) return flash('Line up the camera first (Calibrate)');
-  if (p.open || on - p.lastOn < 600) return;
+  if (p.open || on - p.lastOn < 900) return;
   p.lastOn = on;
   p.open = true;
-  setTimeout(() => openStrip(on, n), 520);
+  setTimeout(() => openStrip(on, n), 760);
+}
+function cropInto(e, cv) {
+  const g = geom();
+  const s = RW / g.W;
+  const c = cv.getContext('2d', { willReadFrequently: true });
+  c.imageSmoothingQuality = 'high';
+  c.drawImage(e.c, strip.x0 * s, 0, strip.cropW * s, e.c.height, 0, 0, cv.width, cv.height);
+  return c;
+}
+function outlineKey(c, cv) {
+  const g = geom();
+  const r = keyRect(g, strip.n);
+  const k = cv.width / strip.cropW;
+  c.strokeStyle = 'rgba(253,224,71,0.9)';
+  c.lineWidth = Math.max(1.5, k);
+  c.strokeRect((r.x - strip.x0) * k, 1, r.w * k, r.h * (cv.height / g.bh) - 2);
+}
+function selectFrame(i) {
+  const es = strip.es;
+  strip.sel = Math.max(0, Math.min(es.length - 1, i));
+  const cur = es[strip.sel],
+    prev = es[strip.sel - 1];
+  const big = $('bigCur'),
+    bigP = $('bigPrev');
+  for (const cv of [big, bigP]) {
+    cv.width = Math.round(strip.cropW * (RW / W) * 2);
+    cv.height = Math.round(cur.c.height * 2);
+  }
+  const cc = cropInto(cur, big);
+  const pc = bigP.getContext('2d');
+  if (prev) cropInto(prev, bigP);
+  else {
+    pc.fillStyle = '#000';
+    pc.fillRect(0, 0, bigP.width, bigP.height);
+  }
+  if ($('diffTint').checked && prev) {
+    const a = cc.getImageData(0, 0, big.width, big.height);
+    const b = pc.getImageData(0, 0, big.width, big.height).data;
+    const d = a.data;
+    for (let j = 0; j < d.length; j += 4) {
+      const diff = Math.abs(d[j] - b[j]) + Math.abs(d[j + 1] - b[j + 1]) + Math.abs(d[j + 2] - b[j + 2]);
+      if (diff > 45) {
+        d[j] = 255;
+        d[j + 1] *= 0.35;
+        d[j + 2] *= 0.35;
+      }
+    }
+    cc.putImageData(a, 0, 0);
+  }
+  outlineKey(cc, big);
+  outlineKey(pc, bigP);
+  const dt = (e) => Math.round(e.t - strip.on);
+  $('bigCurLab').textContent = `this frame +${dt(cur)} ms${strip.sel === strip.guess ? ' · suggested' : ''}`;
+  $('bigPrevLab').textContent = prev ? `frame before +${dt(prev)} ms` : 'frame before: —';
+  [...$('stripCells').children].forEach((el, k) => el.classList.toggle('sel', k === strip.sel));
+}
+function pickSelected() {
+  const dt = Math.round(strip.es[strip.sel].t - strip.on);
+  S.pick.picks.push(dt);
+  closeStrip();
+  if (S.pick.picks.length >= 3) {
+    S.pick.running = false;
+    setDelay(Math.round(median(S.pick.picks)));
+    flash(`Camera delay set to ${S.delay} ms`, 2500);
+  }
+  syncPickUi();
 }
 function openStrip(on, n) {
   const g = geom();
-  const es = ringRange(on - 70, on + 420);
-  const s = RW / g.W;
+  const es = ringRange(on - 40, on + 720);
+  if (es.length < 3) {
+    S.pick.open = false;
+    return flash('Too few camera frames: try again');
+  }
+  const nt = S.notes.findLast((x) => x.n === n && x.on === on);
+  const auto = analysePress(on, n, nt?.off ?? null);
+  const guessDt = auto.err ? null : auto.est.down ?? auto.est.peak;
   const r = keyRect(g, n);
-  const cx = r.x + r.w / 2;
   const cropW = 5 * g.kw;
-  const x0 = Math.max(0, Math.min(g.W - cropW, cx - cropW / 2));
+  Object.assign(strip, {
+    es,
+    on,
+    n,
+    cropW,
+    x0: Math.max(0, Math.min(g.W - cropW, r.x + r.w / 2 - cropW / 2)),
+    guess: guessDt === null ? -1 : es.findIndex((e) => Math.round(e.t - on) === Math.round(guessDt)),
+  });
   const cells = $('stripCells');
   cells.innerHTML = '';
-  const scale = 1.6;
-  for (const e of es) {
-    const dt = Math.round(e.t - on);
+  es.forEach((e, k) => {
     const div = document.createElement('div');
-    div.className = 'cell';
+    div.className = 'cell' + (k === strip.guess ? ' guess' : '');
     const cv = document.createElement('canvas');
-    cv.width = Math.round(cropW * s * scale);
-    cv.height = Math.round(e.c.height * scale);
-    const c = cv.getContext('2d');
-    c.drawImage(e.c, x0 * s, 0, cropW * s, e.c.height, 0, 0, cv.width, cv.height);
-    c.strokeStyle = 'rgba(253,224,71,0.9)';
-    c.lineWidth = 1.5;
-    c.strokeRect((r.x - x0) * s * scale, 1, r.w * s * scale, r.h * s * scale - 2);
-    cv.style.width = '170px';
+    cv.width = Math.round(cropW * (RW / g.W));
+    cv.height = e.c.height;
+    outlineKey(cropInto(e, cv), cv);
+    cv.style.height = '120px';
     div.appendChild(cv);
     const lab = document.createElement('div');
-    lab.textContent = `${dt >= 0 ? '+' : ''}${dt} ms`;
+    const dt = Math.round(e.t - on);
+    lab.textContent = `${dt >= 0 ? '+' : ''}${dt}${k === strip.guess ? ' ★' : ''}`;
     div.appendChild(lab);
+    div.onmouseenter = () => selectFrame(k);
     div.onclick = () => {
-      S.pick.picks.push(dt);
-      closeStrip();
-      if (S.pick.picks.length >= 3) {
-        S.pick.running = false;
-        setDelay(Math.round(median(S.pick.picks)));
-        flash(`Camera delay set to ${S.delay} ms`, 2500);
-      }
-      syncPickUi();
+      selectFrame(k);
+      pickSelected();
     };
     cells.appendChild(div);
-  }
+  });
   $('stripSub').textContent =
-    `${noteName(n)}, ${es.length} camera frames after the note-on (times are since the note-on, as the page drew them). Pick ${S.pick.picks.length + 1} of 3.`;
+    `${noteName(n)}: ${es.length} camera frames, times since the note-on. ★ = the app's guess${auto.err ? ` (none this time: ${auto.err})` : ''}. ← → step, Enter picks. Pick ${S.pick.picks.length + 1} of 3.`;
   $('strip').classList.add('open');
+  selectFrame(strip.guess >= 0 ? strip.guess : 0);
 }
 function closeStrip() {
   $('strip').classList.remove('open');
@@ -598,6 +671,8 @@ $('stripSkip').onclick = () => {
   closeStrip();
   syncPickUi();
 };
+$('stripPick').onclick = pickSelected;
+$('diffTint').onchange = () => strip.es.length && selectFrame(strip.sel);
 function syncPickUi() {
   const p = S.pick;
   $('pickStatus').textContent =
@@ -895,7 +970,13 @@ function onCamFrame(now) {
   if (stats.lastCamNow) push(stats.camInt, now - stats.lastCamNow);
   stats.lastCamNow = now;
   newCamFrame = true;
-  video.requestVideoFrameCallback(onCamFrame);
+  rvfc = video.requestVideoFrameCallback(onCamFrame);
+}
+let rvfc = 0;
+function watchCamFrames() {
+  if (rvfc) video.cancelVideoFrameCallback(rvfc);
+  stats.lastCamNow = 0;
+  rvfc = video.requestVideoFrameCallback(onCamFrame);
 }
 setInterval(() => {
   stats.camFps = stats.camFrames;
@@ -1026,7 +1107,7 @@ async function startCamera() {
     stream = testPatternStream();
     video.srcObject = stream;
     await video.play();
-    video.requestVideoFrameCallback(onCamFrame);
+    watchCamFrames();
     S.corners = TEST_QUAD.map((p) => ({ ...p }));
     S.lo = 36;
     S.hi = 95;
@@ -1045,7 +1126,7 @@ async function startCamera() {
   });
   video.srcObject = stream;
   await video.play();
-  video.requestVideoFrameCallback(onCamFrame);
+  watchCamFrames();
   await listCameras(stream.getVideoTracks()[0].getSettings().deviceId);
   stats.band.length = 0;
   if (!S.lined) setCalibrating(true);
@@ -1079,7 +1160,7 @@ navigator.requestMIDIAccess?.().then((access) => {
 
 // ---------- panel wiring ----------
 function setDelay(ms) {
-  S.delay = Math.max(0, Math.min(300, Math.round(ms)));
+  S.delay = Math.max(0, Math.min(600, Math.round(ms)));
   $('delaySlider').value = S.delay;
   $('delayVal').textContent = S.delay;
   $('delayVal2').textContent = S.delay;
@@ -1143,7 +1224,14 @@ const cycle = (dir) => {
 $('prev').onclick = () => cycle(-1);
 $('next').onclick = () => cycle(1);
 addEventListener('keydown', (e) => {
-  if (e.target.closest('input, textarea, select, [contenteditable]')) return;
+  if (e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (S.pick.open && $('strip').classList.contains('open')) {
+    if (e.key === 'ArrowLeft') selectFrame(strip.sel - 1);
+    if (e.key === 'ArrowRight') selectFrame(strip.sel + 1);
+    if (e.key === 'Enter') pickSelected();
+    e.preventDefault();
+    return;
+  }
   if (e.key === 'ArrowLeft') cycle(-1);
   if (e.key === 'ArrowRight') cycle(1);
   if ((S.variant === 'A' || S.variant === 'C') && (e.key === '[' || e.key === ']'))

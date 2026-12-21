@@ -201,7 +201,32 @@
         text-align: center;
       }
       .cell:hover {
+        border-color: #a3a3ab;
+      }
+      .cell.sel {
         border-color: #fde047;
+      }
+      .cell.guess {
+        background: #3b2f05;
+      }
+      #stripCells {
+        gap: 4px;
+      }
+      #stripCells .cell {
+        font-size: 11px;
+        padding: 2px;
+      }
+      figure {
+        margin: 0;
+        text-align: center;
+        color: #fde047;
+      }
+      #bigPrev,
+      #bigCur {
+        height: 44vh;
+        width: auto;
+        background: #000;
+        display: block;
       }
       .cell canvas {
         display: block;
@@ -251,8 +276,31 @@
       <div id="strip" class="overlay">
         <h3>Click the first frame where the key is fully down</h3>
         <div class="sub" id="stripSub"></div>
+        <div class="row" style="align-items: flex-start; gap: 16px">
+          <figure>
+            <canvas id="bigPrev"></canvas>
+            <figcaption id="bigPrevLab"></figcaption>
+          </figure>
+          <figure>
+            <canvas id="bigCur"></canvas>
+            <figcaption id="bigCurLab"></figcaption>
+          </figure>
+          <div style="max-width: 260px">
+            <p class="sub">
+              Compare this frame with the one before. The key is fully down in the first frame where
+              it no longer moves.
+            </p>
+            <label
+              ><input type="checkbox" id="diffTint" checked /> Tint what moved since the frame
+              before (red)</label
+            >
+            <div class="row" style="margin-top: 8px">
+              <button id="stripPick" class="primary">Pick this frame (Enter)</button>
+              <button id="stripSkip">None is right: skip</button>
+            </div>
+          </div>
+        </div>
         <div id="stripCells"></div>
-        <div class="row"><button id="stripSkip">None of these is right: skip</button></div>
       </div>
       <div id="play" class="overlay">
         <h3>Check recording (WebM, a stand-in for the real MP4)</h3>
@@ -329,8 +377,9 @@
       <div class="vonly v-D">
         <div class="hint">
           <b>D. Pick the frame.</b> Press Start, then play one key once, firmly. The app shows the
-          camera frames that followed the note. Click the first one where the key is fully down.
-          Three picks set the delay.
+          camera frames that followed the note, with its own guess starred. Step through with ← →,
+          compare each with the frame before, and pick the first where the key is fully down. Three
+          picks set the delay.
         </div>
       </div>
 
@@ -370,7 +419,7 @@
         <label style="justify-content: space-between"
           >Camera delay <span class="big"><span id="delayVal">0</span> ms</span></label
         >
-        <input type="range" id="delaySlider" min="0" max="300" step="1" value="0" />
+        <input type="range" id="delaySlider" min="0" max="600" step="1" value="0" />
         <div class="row">
           <button data-nudge="-5">−5</button><button data-nudge="-1">−1</button
           ><button data-nudge="1">+1</button><button data-nudge="5">+5</button>
