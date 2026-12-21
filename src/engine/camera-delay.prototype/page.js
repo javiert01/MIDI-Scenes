@@ -555,7 +555,9 @@ function cropInto(e, cv) {
   const s = RW / g.W;
   const c = cv.getContext('2d', { willReadFrequently: true });
   c.imageSmoothingQuality = 'high';
-  c.drawImage(e.c, strip.x0 * s, 0, strip.cropW * s, e.c.height, 0, 0, cv.width, cv.height);
+  // strip frames are crops copied at open time; e.ox is where the crop starts
+  const sx = strip.x0 * s - (e.ox ?? 0);
+  c.drawImage(e.c, sx, 0, strip.cropW * s, e.c.height, 0, 0, cv.width, cv.height);
   return c;
 }
 function outlineKey(c, cv) {
@@ -618,8 +620,8 @@ function pickSelected() {
 }
 function openStrip(on, n) {
   const g = geom();
-  const es = ringRange(on - 40, on + 720);
-  if (es.length < 3) {
+  const live = ringRange(on - 40, on + 720);
+  if (live.length < 3) {
     S.pick.open = false;
     return flash('Too few camera frames: try again');
   }
@@ -628,12 +630,23 @@ function openStrip(on, n) {
   const guessDt = auto.err ? null : auto.est.down ?? auto.est.peak;
   const r = keyRect(g, n);
   const cropW = 5 * g.kw;
+  const x0 = Math.max(0, Math.min(g.W - cropW, r.x + r.w / 2 - cropW / 2));
+  // Copy each frame's crop now: the ring keeps refilling while the pianist looks,
+  // and its entries are reused (round 2 read later frames and times by mistake).
+  const s = RW / g.W;
+  const es = live.map((e) => {
+    const c = document.createElement('canvas');
+    c.width = Math.round(cropW * s);
+    c.height = e.c.height;
+    c.getContext('2d').drawImage(e.c, -x0 * s, 0);
+    return { c, t: e.t, ox: x0 * s };
+  });
   Object.assign(strip, {
     es,
     on,
     n,
     cropW,
-    x0: Math.max(0, Math.min(g.W - cropW, r.x + r.w / 2 - cropW / 2)),
+    x0,
     guess: guessDt === null ? -1 : es.findIndex((e) => Math.round(e.t - on) === Math.round(guessDt)),
   });
   const cells = $('stripCells');
