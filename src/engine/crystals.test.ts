@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CRYSTAL_COLORS, CrystalField, rimColor } from '@/engine/crystals';
+import { CRYSTAL_COLORS, CrystalField, crystalCenterX, rimColor } from '@/engine/crystals';
 import { keyColumnX } from '@/engine/keyboardGeometry';
 import type { P5Like } from '@/engine/types';
 
@@ -67,6 +67,15 @@ describe('CrystalField', () => {
     const [narrow, wide] = activeCrystals(field);
     expect(narrow.width).toBeGreaterThan(6); // wider than the old fixed 6px shaft
     expect(wide.width).toBeCloseTo(narrow.width * 2); // proportional to canvas width
+  });
+
+  it('reports the centre of the shaft a note spawns, for white and black keys alike', () => {
+    for (const note of [36, 61, 95]) {
+      const field = new CrystalField();
+      field.noteOn(note, WIDTH);
+      const crystal = activeCrystals(field)[0];
+      expect(crystalCenterX(note, WIDTH)).toBeCloseTo(crystal.x + crystal.width / 2);
+    }
   });
 
   it('colours crystals purple on the left half and orange-red on the right half', () => {

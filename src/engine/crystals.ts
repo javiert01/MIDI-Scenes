@@ -40,6 +40,11 @@ const INITIAL_POOL_SIZE = 12;
 const TRAVEL_RATE = 4;
 /** Shaft width as a fraction of one white key's width — restores the original's chunky look. */
 const CRYSTAL_WIDTH_RATIO = 0.5;
+
+/** The x a note's Crystal is centred on, for a Scene to line its own reaction up with. */
+export function crystalCenterX(note: number, width: number): number {
+  return keyColumnX(note, width) + (whiteKeyWidth(width) * CRYSTAL_WIDTH_RATIO) / 2;
+}
 /** Clear space a held shaft keeps above an earlier crystal falling below it in the same column. */
 const CRYSTAL_MIN_GAP = 6;
 
