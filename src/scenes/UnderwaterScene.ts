@@ -1,6 +1,6 @@
 import type { NoteEvent, ParamSpec, Scene, SceneContext } from '@/engine/scene';
 import type { P5Like } from '@/engine/types';
-import { keyPosition } from '@/engine/keyboardGeometry';
+import { crystalCenterX } from '@/engine/crystals';
 
 type FishPattern = 'traveling' | 'circling' | 'wandering';
 type RgbColor = readonly [number, number, number];
@@ -34,7 +34,16 @@ const JELLYFISH_COLORS: RgbColor[] = [
   [130, 225, 190],
 ];
 
-const FISH_BOOST_SPEED_SCALE = 2;
+/** Extra pace at full boost; it follows the boost squared, so a dart is over before the glow. */
+const FISH_DART_SPEED_SCALE = 4;
+/** Fastest a fish swings its body round to a new heading, radians per frame. */
+const FISH_TURN_RATE = 0.45;
+/** How far either side of a key's column its note startles fish, as a share of the width. */
+const FISH_STARTLE_REACH = 0.07;
+/** Boost of a startled fish right at the column, as a share of the note's velocity. */
+const FISH_STARTLE_STRENGTH = 0.7;
+/** A fish boosted beyond this is already fleeing, so another note does not turn it again. */
+const FISH_FLEEING_BOOST = 0.3;
 const FISH_BOOST_SIZE_SCALE = 0.25;
 /** How far a fish's outline reaches from its centre at any heading, in fish sizes, before boost. */
 const FISH_REACH = 2;
@@ -74,6 +83,7 @@ const JELLYFISH_MIN_SIZE = 18;
 const JELLYFISH_MAX_SIZE = 34;
 const JELLYFISH_BOOST_PULSE_SCALE = 3;
 const JELLYFISH_BOOST_SIZE_SCALE = 0.2;
+const JELLYFISH_BOOST_THRUST_SCALE = 3;
 /** Share of a pulse spent contracting: a quick squeeze, then a long, slow relaxation. */
 const JELLYFISH_CONTRACTION_SHARE = 0.3;
 const JELLYFISH_DRAG = 0.97;
@@ -113,15 +123,35 @@ const DOME_SIN = Array.from({ length: BELL_SEGMENTS + 1 }, (_, i) =>
 );
 const DOME_LIFT = DOME_SIN.map((s) => Math.pow(s, 0.85));
 
-const BOOST_DECAY = 0.95;
+const BOOST_DECAY = 0.97;
+/** How far a full boost carries a creature's color toward white. */
+const BOOST_WHITEN = 0.4;
+/** How much farther away, in canvas widths, a fully boosted creature counts as: notes spread out. */
+const BOOST_SPREAD = 0.15;
+const WHITE: RgbColor = [255, 255, 255];
 
 const DEFAULT_BUBBLE_COUNT = 30;
 const BUBBLE_MIN_SIZE = 2;
 const BUBBLE_MAX_SIZE = 6;
-/** Pooled bubbles for note puffs and the submarine's wake, so playing allocates nothing. */
-const PUFF_POOL_SIZE = 90;
+/**
+ * Pooled bubbles, so playing allocates nothing. Puffs and the wake have a pool each, so
+ * the submarine never uses up a note's bubbles. Puffs live PUFF_MAX_LIFE at most, which
+ * lets this many cover ten hard notes a second; past that, a note takes over the oldest.
+ */
+const PUFF_POOL_SIZE = 270;
+const WAKE_POOL_SIZE = 100;
 const PUFF_MIN_BUBBLES = 2;
 const PUFF_MAX_BUBBLES = 6;
+/** Frames a puff bubble rises before it is gone, shrinking away over the last of them. */
+const PUFF_MIN_LIFE = 200;
+const PUFF_MAX_LIFE = 260;
+const PUFF_SHRINK_FRAMES = 30;
+/** Puffs rise this much faster than ambient bubbles, after a burst off the floor. */
+const PUFF_RISE_SCALE = 1.6;
+const PUFF_MIN_KICK = 1.5; // px per frame
+const PUFF_MAX_KICK = 5; // px per frame
+const PUFF_KICK_DECAY = 0.94;
+const PUFF_SPREAD = 9; // px either side of the Crystal's centre
 
 const SUB_LENGTH = 150;
 const SUB_HEIGHT = 40;
@@ -150,28 +180,43 @@ function boundsOf(ctx: SceneContext): Bounds {
   return { width: ctx.width, visHeight: ctx.height - ctx.chromaKeyHeight };
 }
 
-function distanceSquared(x1: number, y1: number, x2: number, y2: number): number {
-  const dx = x1 - x2;
-  const dy = y1 - y2;
-  return dx * dx + dy * dy;
+/**
+ * How far a creature is from a key's column, whatever its depth. One already boosted
+ * counts as farther, so a chord reaches several creatures; one offscreen never answers.
+ */
+function distanceFromColumn(
+  creature: { x: number; boost: number },
+  x: number,
+  width: number,
+): number {
+  if (creature.x < 0 || creature.x > width) return Infinity;
+  return Math.abs(creature.x - x) + creature.boost * width * BOOST_SPREAD;
 }
 
-/** Finds the item nearest (x, y); private to the Scene, the engine never sees creatures. */
-function findNearest<T extends { x: number; y: number }>(
+/** The creature that best answers a note at column `x`, or null when none is onscreen. */
+function findResponder(
   x: number,
-  y: number,
-  items: T[],
-): T | null {
-  let nearest: T | null = null;
-  let nearestDistance = Infinity;
-  for (const item of items) {
-    const d = distanceSquared(x, y, item.x, item.y);
-    if (d < nearestDistance) {
-      nearestDistance = d;
-      nearest = item;
+  width: number,
+  fish: Fish[],
+  jellyfish: Jellyfish[],
+): Fish | Jellyfish | null {
+  let responder: Fish | Jellyfish | null = null;
+  let nearest = Infinity;
+  for (const items of [fish, jellyfish]) {
+    for (const item of items) {
+      const distance = distanceFromColumn(item, x, width);
+      if (distance < nearest) {
+        nearest = distance;
+        responder = item;
+      }
     }
   }
-  return nearest;
+  return responder;
+}
+
+/** Raises a boost to `strength`; a softer note never dims a louder one still fading. */
+function raiseBoost(item: { boost: number }, strength: number): void {
+  item.boost = Math.max(item.boost, strength);
 }
 
 function randomPattern(): FishPattern {
@@ -202,8 +247,12 @@ interface Fish {
   size: number;
   speed: number;
   direction: number;
+  /** The angle its body is drawn at: `direction`, but swinging round to it over a few frames. */
+  facing: number;
   /** Which way a traveling fish crosses the canvas: 1 rightward, -1 leftward. */
   heading: number;
+  /** Which way round a circling fish swims its orbit: 1 or -1. */
+  orbit: number;
   frequency: number;
   amplitude: number;
   pattern: FishPattern;
@@ -246,7 +295,9 @@ function spawnFish({ width, visHeight }: Bounds): Fish {
     size,
     speed: randomRange(1, 2.5),
     direction,
+    facing: direction,
     heading: Math.cos(direction) < 0 ? -1 : 1,
+    orbit: 1,
     frequency: randomRange(0.5, 1.5),
     amplitude: randomRange(10, 30),
     pattern,
@@ -287,14 +338,47 @@ function steerFromWalls(fish: Fish, reach: number, visHeight: number): void {
   fish.direction = Math.atan2(Math.sin(nextPitch), Math.cos(nextPitch) * (cos < 0 ? -1 : 1));
 }
 
-function updateFish(
+/** Turns `angle` toward `goal` the short way round, by at most `step`. */
+function turnToward(angle: number, goal: number, step: number): number {
+  const difference = Math.atan2(Math.sin(goal - angle), Math.cos(goal - angle));
+  return angle + Math.min(Math.max(difference, -step), step);
+}
+
+/** Boosts a fish, and turns it away if it was swimming toward the column at `x`. */
+function startleFish(fish: Fish, x: number, strength: number): void {
+  const fleeing = fish.boost > FISH_FLEEING_BOOST;
+  raiseBoost(fish, strength);
+  if (fleeing) return;
+  const away = fish.x < x ? -1 : 1;
+  switch (fish.pattern) {
+    case 'traveling':
+      fish.heading = away;
+      break;
+    case 'circling':
+      if (-Math.sin(fish.phase) * fish.orbit * away < 0) fish.orbit = -fish.orbit;
+      break;
+    case 'wandering':
+      fish.direction = Math.atan2(
+        Math.sin(fish.direction),
+        Math.abs(Math.cos(fish.direction)) * away,
+      );
+      break;
+  }
+}
+
+function updateFish(fish: Fish, frame: number, bounds: Bounds, speedScale: number): void {
+  swimFish(fish, frame, bounds, speedScale);
+  fish.facing = turnToward(fish.facing, fish.direction, FISH_TURN_RATE);
+}
+
+function swimFish(
   fish: Fish,
   frame: number,
   { width, visHeight }: Bounds,
   speedScale: number,
 ): void {
   fish.boost *= BOOST_DECAY;
-  const pace = speedScale * (1 + fish.boost * FISH_BOOST_SPEED_SCALE);
+  const pace = speedScale * (1 + fish.boost * fish.boost * FISH_DART_SPEED_SCALE);
   fish.swimPhase += fish.beatRate * Math.min(pace, FISH_MAX_BEAT_PACE);
   const speed = fish.speed * pace;
   const reach = fishReach(fish.size);
@@ -315,13 +399,13 @@ function updateFish(
       // The orbit is fitted to the area each frame, so it survives a resolution change.
       const radiusY = Math.min(fish.radiusY, Math.max(0, visHeight / 2 - reach));
       const margin = reach + radiusY;
-      fish.phase += 0.015 * fish.frequency * pace;
+      fish.phase += 0.015 * fish.frequency * pace * fish.orbit;
       fish.centerY = clampVertical(fish.centerY, margin, margin, visHeight);
       fish.x = fish.centerX + Math.cos(fish.phase) * fish.radiusX;
       fish.y = fish.centerY + Math.sin(fish.phase) * radiusY;
       fish.direction = Math.atan2(
-        Math.cos(fish.phase) * radiusY,
-        -Math.sin(fish.phase) * fish.radiusX,
+        Math.cos(fish.phase) * radiusY * fish.orbit,
+        -Math.sin(fish.phase) * fish.radiusX * fish.orbit,
       );
       return;
     }
@@ -430,13 +514,13 @@ function drawFishTail(
  * after Nature of Code's oscillation chapter.
  */
 function drawFish(p: P5Like, fish: Fish): void {
-  const [r, g, b] = fish.color;
+  const [r, g, b] = mixRgb(fish.color, WHITE, fish.boost * BOOST_WHITEN);
   const size = fish.size * (1 + fish.boost * FISH_BOOST_SIZE_SCALE);
   const halfLength = size * FISH_HALF_LENGTH;
   const halfDepth = size * fish.bodyDepth;
   // Heading leftward rotates the body past vertical; this keeps its back on top, easing
   // through zero when the fish points straight up or down, as if seen from behind.
-  const roll = Math.max(Math.min(Math.cos(fish.direction) * 3, 1), -1);
+  const roll = Math.max(Math.min(Math.cos(fish.facing) * 3, 1), -1);
   // As with the jellyfish, smaller reads as farther away: fainter, and lost in the water.
   const depth = 0.7 + (0.3 * (fish.size - FISH_MIN_SIZE)) / (FISH_MAX_SIZE - FISH_MIN_SIZE);
   const pale: RgbColor = [r + (255 - r) * 0.55, g + (255 - g) * 0.55, b + (255 - b) * 0.55];
@@ -449,10 +533,10 @@ function drawFish(p: P5Like, fish: Fish): void {
 
   p.push();
   p.translate(fish.x, fish.y);
-  p.rotate(fish.direction);
+  p.rotate(fish.facing);
 
   p.noStroke();
-  p.fill(r, g, b, (4 + 12 * fish.boost) * depth);
+  p.fill(r, g, b, (4 + 36 * fish.boost) * depth);
   for (const spread of FISH_GLOW) {
     p.ellipse(-size * 0.1, 0, size * spread, size * spread * 0.6);
   }
@@ -607,6 +691,17 @@ function contractionOf(pulsePhase: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * Boosts a jellyfish and starts it squeezing at once. It joins the contraction at the
+ * point where the bell is as closed as it already was, so its shape never jumps.
+ */
+function startleJellyfish(jelly: Jellyfish, strength: number): void {
+  raiseBoost(jelly, strength);
+  if (jelly.pulsePhase < JELLYFISH_CONTRACTION_SHARE) return;
+  const closed = (1 - jelly.pulsePhase) / (1 - JELLYFISH_CONTRACTION_SHARE);
+  jelly.pulsePhase = closed * JELLYFISH_CONTRACTION_SHARE;
+}
+
 // The bell's silhouette through a pulse: a wide saucer relaxed, a tall narrow dome
 // contracted, its margin tucking inward as it squeezes water out.
 function bellRadius(jelly: Jellyfish, contraction: number): number {
@@ -716,7 +811,11 @@ function updateJellyfish(jelly: Jellyfish, { width, visHeight }: Bounds, speedSc
   jelly.tilt += (tiltGoal - jelly.tilt) * JELLYFISH_ROLL_EASING * speedScale;
 
   if (jelly.pulsePhase < JELLYFISH_CONTRACTION_SHARE) {
-    const thrust = jelly.speed * speedScale * (1 + jelly.boost) * (1 - 0.5 * sinking);
+    const thrust =
+      jelly.speed *
+      speedScale *
+      (1 + jelly.boost * JELLYFISH_BOOST_THRUST_SCALE) *
+      (1 - 0.5 * sinking);
     jelly.vx += Math.sin(jelly.tilt) * thrust;
     jelly.vy -= Math.cos(jelly.tilt) * thrust;
   }
@@ -842,7 +941,7 @@ function drawRadialCanals(p: P5Like, radius: number, height: number, tuck: numbe
  * the gonad rings and radial canals showing through, and a highlight on top.
  */
 function drawJellyfish(p: P5Like, jelly: Jellyfish): void {
-  const [r, g, b] = jelly.color;
+  const [r, g, b] = mixRgb(jelly.color, WHITE, jelly.boost * BOOST_WHITEN);
   const contraction = contractionOf(jelly.pulsePhase);
   const radius = bellRadius(jelly, contraction);
   const height = bellHeight(jelly, contraction);
@@ -865,12 +964,12 @@ function drawJellyfish(p: P5Like, jelly: Jellyfish): void {
 
   p.noStroke();
   // Stacked faint discs read as a soft glow without a costly blur; a note brightens it.
-  p.fill(r, g, b, (6 + 8 * jelly.boost) * depth);
+  p.fill(r, g, b, (6 + 20 * jelly.boost) * depth);
   for (const spread of JELLYFISH_GLOW) {
     p.ellipse(0, -height * 0.45, radius * spread, height * spread);
   }
 
-  p.fill(r, g, b, 78 * depth);
+  p.fill(r, g, b, (78 + 60 * jelly.boost) * depth);
   p.stroke(pale[0], pale[1], pale[2], 165 * depth);
   p.strokeWeight(Math.max(0.8, jelly.size * 0.04));
   traceBell(p, radius, height, tuck, jelly.size * BELL_SCALLOP);
@@ -909,12 +1008,27 @@ interface Bubble {
   wobbleRate: number;
   /** Sideways wobble per frame, px. */
   wobble: number;
+  /** Extra upward speed from a puff's burst, px per frame; fades within a second. */
+  kick: number;
+  /** Frames left before it shrinks away; Infinity for one that rises all the way out. */
+  life: number;
   /** A pooled puff bubble is drawn and moved only while active; ambient bubbles always are. */
   active: boolean;
 }
 
 function newBubble(): Bubble {
-  return { x: 0, y: 0, size: 0, rise: 0, wobblePhase: 0, wobbleRate: 0, wobble: 0, active: false };
+  return {
+    x: 0,
+    y: 0,
+    size: 0,
+    rise: 0,
+    wobblePhase: 0,
+    wobbleRate: 0,
+    wobble: 0,
+    kick: 0,
+    life: Infinity,
+    active: false,
+  };
 }
 
 /** Starts a bubble at (x, y): small ones rise slowly, bigger ones faster, as real bubbles do. */
@@ -932,7 +1046,17 @@ function launchBubble(
   bubble.wobblePhase = randomRange(0, TWO_PI);
   bubble.wobbleRate = randomRange(0.04, 0.09);
   bubble.wobble = randomRange(0.15, 0.4);
+  bubble.kick = 0;
+  bubble.life = Infinity;
   bubble.active = true;
+}
+
+/** Bursts a bubble off the floor by a key's column: fast at first, then a steady rise. */
+function launchPuff(bubble: Bubble, x: number, floor: number): void {
+  launchBubble(bubble, x + randomRange(-PUFF_SPREAD, PUFF_SPREAD), floor, 2.5, 7);
+  bubble.rise *= PUFF_RISE_SCALE;
+  bubble.kick = randomRange(PUFF_MIN_KICK, PUFF_MAX_KICK);
+  bubble.life = randomRange(PUFF_MIN_LIFE, PUFF_MAX_LIFE);
 }
 
 /** An ambient bubble anywhere in the water, or (`fromFloor`) just below the floor. */
@@ -955,7 +1079,23 @@ function launchAmbientBubble(
 function moveBubble(bubble: Bubble, speedScale: number): void {
   bubble.wobblePhase += bubble.wobbleRate * speedScale;
   bubble.x += Math.sin(bubble.wobblePhase) * bubble.wobble * speedScale;
-  bubble.y -= bubble.rise * speedScale;
+  bubble.y -= (bubble.rise + bubble.kick) * speedScale;
+  bubble.kick *= PUFF_KICK_DECAY;
+  bubble.life -= speedScale;
+}
+
+/** Moves a pool's rising bubbles, and frees each once it has left the water or run its life. */
+function movePool(pool: Bubble[], speedScale: number): void {
+  for (const bubble of pool) {
+    if (!bubble.active) continue;
+    moveBubble(bubble, speedScale);
+    if (bubble.y < -bubble.size || bubble.life <= 0) bubble.active = false;
+  }
+}
+
+/** The diameter to draw: its size, shrinking to nothing as its life ends. */
+function bubbleDiameter(bubble: Bubble): number {
+  return bubble.size * Math.min(1, bubble.life / PUFF_SHRINK_FRAMES);
 }
 
 /** Takes an idle bubble from the pool, or null when every bubble is already rising. */
@@ -968,16 +1108,14 @@ function idleBubble(pool: Bubble[]): Bubble | null {
  * A pale rim and a glint, each pass sharing one style so a hundred bubbles cost
  * two style changes. Below the floor a bubble is clipped by the band, so it is skipped.
  */
-function drawBubbles(p: P5Like, ambient: Bubble[], puffs: Bubble[], visHeight: number): void {
+function drawBubbles(p: P5Like, groups: readonly Bubble[][], visHeight: number): void {
   p.noFill();
   p.stroke(220, 240, 255, 120);
   p.strokeWeight(1);
-  drawBubbleRims(p, ambient, visHeight);
-  drawBubbleRims(p, puffs, visHeight);
+  for (const bubbles of groups) drawBubbleRims(p, bubbles, visHeight);
   p.noStroke();
   p.fill(255, 255, 255, 170);
-  drawBubbleGlints(p, ambient, visHeight);
-  drawBubbleGlints(p, puffs, visHeight);
+  for (const bubbles of groups) drawBubbleGlints(p, bubbles, visHeight);
 }
 
 function bubbleVisible(b: Bubble, visHeight: number): boolean {
@@ -986,15 +1124,18 @@ function bubbleVisible(b: Bubble, visHeight: number): boolean {
 
 function drawBubbleRims(p: P5Like, bubbles: Bubble[], visHeight: number): void {
   for (const b of bubbles) {
-    if (bubbleVisible(b, visHeight)) p.ellipse(b.x, b.y, b.size, b.size);
+    if (!bubbleVisible(b, visHeight)) continue;
+    const size = bubbleDiameter(b);
+    p.ellipse(b.x, b.y, size, size);
   }
 }
 
 function drawBubbleGlints(p: P5Like, bubbles: Bubble[], visHeight: number): void {
   for (const b of bubbles) {
     if (!bubbleVisible(b, visHeight)) continue;
-    const glint = Math.max(1, b.size * 0.3);
-    p.ellipse(b.x - b.size * 0.2, b.y - b.size * 0.2, glint, glint);
+    const size = bubbleDiameter(b);
+    const glint = Math.min(size, Math.max(1, size * 0.3));
+    p.ellipse(b.x - size * 0.2, b.y - size * 0.2, glint, glint);
   }
 }
 
@@ -1061,12 +1202,7 @@ function spawnSubmarine(bounds: Bounds): Submarine {
  * Crosses from one side to the other, then waits offscreen and comes back the other
  * way at a new depth. While crossing its propeller leaves a trail of bubbles.
  */
-function updateSubmarine(
-  sub: Submarine,
-  bounds: Bounds,
-  speedScale: number,
-  puffs: Bubble[],
-): void {
+function updateSubmarine(sub: Submarine, bounds: Bounds, speedScale: number, wake: Bubble[]): void {
   sub.boost *= BOOST_DECAY;
   if (sub.waitFrames > 0) {
     sub.waitFrames -= speedScale;
@@ -1087,7 +1223,7 @@ function updateSubmarine(
   sub.wakeIn -= speedScale;
   if (sub.wakeIn <= 0) {
     sub.wakeIn = randomRange(5, 12);
-    const bubble = idleBubble(puffs);
+    const bubble = idleBubble(wake);
     const propX = sub.x - sub.heading * SUB_LENGTH * 0.58;
     if (bubble) launchBubble(bubble, propX, sub.y + randomRange(-3, 3), 2, 4.5);
   }
@@ -1362,7 +1498,11 @@ export class UnderwaterScene implements Scene {
   private fish: Fish[] = [];
   private jellyfish: Jellyfish[] = [];
   private bubbles: Bubble[] = [];
+  /** Notes' bubbles, taken in turn: `nextPuff` is always idle or the oldest still rising. */
   private puffs: Bubble[] = [];
+  private nextPuff = 0;
+  /** The submarine's trail. */
+  private wake: Bubble[] = [];
   private submarine: Submarine | null = null;
   private frame = 0;
 
@@ -1376,6 +1516,8 @@ export class UnderwaterScene implements Scene {
     this.jellyfish = Array.from({ length: jellyfishCount }, () => spawnJellyfish(bounds));
     this.bubbles = Array.from({ length: bubbleCount }, () => spawnAmbientBubble(bounds, false));
     this.puffs = Array.from({ length: PUFF_POOL_SIZE }, newBubble);
+    this.nextPuff = 0;
+    this.wake = Array.from({ length: WAKE_POOL_SIZE }, newBubble);
     this.submarine = spawnSubmarine(bounds);
     this.frame = 0;
   }
@@ -1399,14 +1541,12 @@ export class UnderwaterScene implements Scene {
       moveBubble(bubble, speedScale);
       if (bubble.y < -bubble.size) launchAmbientBubble(bubble, bounds, true);
     }
-    for (const puff of this.puffs) {
-      if (!puff.active) continue;
-      moveBubble(puff, speedScale);
-      if (puff.y < -puff.size) puff.active = false;
-    }
+    movePool(this.wake, speedScale);
+    // Puffs answer the player, so they keep their own pace whatever the Creature Speed.
+    movePool(this.puffs, 1);
 
     if (this.submarine && ctx.params.submarine !== false) {
-      updateSubmarine(this.submarine, bounds, speedScale, this.puffs);
+      updateSubmarine(this.submarine, bounds, speedScale, this.wake);
     }
   }
 
@@ -1426,31 +1566,40 @@ export class UnderwaterScene implements Scene {
       drawSubmarine(p, this.submarine, waterColor);
     for (const jelly of this.jellyfish) drawJellyfish(p, jelly);
     for (const fish of this.fish) drawFish(p, fish);
-    drawBubbles(p, this.bubbles, this.puffs, bounds.visHeight);
+    drawBubbles(p, [this.bubbles, this.wake, this.puffs], bounds.visHeight);
 
     p.pop();
   }
 
   onNoteOn(event: NoteEvent, ctx: SceneContext): void {
-    const bounds = boundsOf(ctx);
-    // Crystals are spawned by the engine; the Scene boosts the creature nearest the
-    // pressed key, scaled by velocity, and lets a puff of bubbles up from its column.
-    const pos = keyPosition(event.note, bounds.width, bounds.visHeight);
-    const nearest = findNearest<Fish | Jellyfish>(pos.x, pos.y, [...this.fish, ...this.jellyfish]);
-    if (nearest) nearest.boost = event.velocity;
+    const { width, visHeight } = boundsOf(ctx);
+    const x = crystalCenterX(event.note, width);
+    // Crystals are spawned by the engine. Here one creature by the key's column answers
+    // at the note's full velocity, fish close by dart away from it, and a puff of
+    // bubbles bursts from the floor under the Crystal.
+    const responder = findResponder(x, width, this.fish, this.jellyfish);
+    const reach = width * FISH_STARTLE_REACH;
+    for (const fish of this.fish) {
+      const nearness = 1 - Math.abs(fish.x - x) / reach;
+      if (fish === responder) startleFish(fish, x, event.velocity);
+      else if (nearness > 0) {
+        startleFish(fish, x, event.velocity * nearness * FISH_STARTLE_STRENGTH);
+      }
+    }
+    for (const jelly of this.jellyfish) {
+      if (jelly === responder) startleJellyfish(jelly, event.velocity);
+    }
 
     const puffCount = Math.round(
       PUFF_MIN_BUBBLES + (PUFF_MAX_BUBBLES - PUFF_MIN_BUBBLES) * event.velocity,
     );
     for (let i = 0; i < puffCount; i++) {
-      const bubble = idleBubble(this.puffs);
-      if (!bubble) break;
-      const y = bounds.visHeight + BUBBLE_MAX_SIZE + i * BUBBLE_MAX_SIZE * 1.5;
-      launchBubble(bubble, pos.x + randomRange(-8, 8), y, 2.5, 7);
+      launchPuff(this.puffs[this.nextPuff], x, visHeight);
+      this.nextPuff = (this.nextPuff + 1) % this.puffs.length;
     }
 
     // Any note lights the submarine's portholes and headlight.
-    if (this.submarine) this.submarine.boost = Math.max(this.submarine.boost, event.velocity);
+    if (this.submarine) raiseBoost(this.submarine, event.velocity);
   }
 
   onNoteOff(): void {
@@ -1462,6 +1611,7 @@ export class UnderwaterScene implements Scene {
     this.jellyfish = [];
     this.bubbles = [];
     this.puffs = [];
+    this.wake = [];
     this.submarine = null;
   }
 }
