@@ -89,8 +89,15 @@ class ExtentP5 implements Partial<P5Like> {
     this.minY = Math.min(this.minY, this.canvasY(x, y) - radius);
   }
 
-  noStroke = () => {};
-  stroke = () => {};
+  /** Whether shapes are outlined: only then does the stroke's weight reach past a vertex. */
+  private stroked = true;
+  private strokedStack: boolean[] = [];
+  noStroke = () => {
+    this.stroked = false;
+  };
+  stroke = () => {
+    this.stroked = true;
+  };
   noFill = () => {};
   fill = () => {};
   strokeWeight = (weight: number) => {
@@ -116,18 +123,26 @@ class ExtentP5 implements Partial<P5Like> {
   };
   beginShape = () => {};
   // Tentacles and arms are stroked as shapes, so a vertex may carry half a stroke's width.
-  vertex = (x: number, y: number) => this.reach(x, y, this.weight / 2);
+  vertex = (x: number, y: number) => this.reach(x, y, this.stroked ? this.weight / 2 : 0);
   endShape = () => {};
   push = () => {
     this.stack.push({ ...this.matrix });
+    this.strokedStack.push(this.stroked);
   };
   pop = () => {
     this.matrix = this.stack.pop() ?? this.matrix;
+    this.stroked = this.strokedStack.pop() ?? this.stroked;
   };
   translate = (x: number, y: number) => {
     const m = this.matrix;
     m.e += m.a * x + m.c * y;
     m.f += m.b * x + m.d * y;
+  };
+  scale = (factor: number) => {
+    this.matrix.a *= factor;
+    this.matrix.b *= factor;
+    this.matrix.c *= factor;
+    this.matrix.d *= factor;
   };
   rotate = (angle: number) => {
     const { a, b, c, d } = this.matrix;
@@ -146,7 +161,7 @@ type FishInternal = {
   size: number;
   direction: number;
   facing: number;
-  heading: number;
+  school: { heading: number };
   phase: number;
   centerX: number;
   centerY: number;
@@ -494,7 +509,8 @@ describe('UnderwaterScene', () => {
     const drawCrystals = vi.fn(() => p.calls.push({ name: 'crystals', args: [] }));
     const ctx = makeCtx({
       p: p as unknown as P5Like,
-      params: { fishCount: 1, jellyfishCount: 1 },
+      // The seabed's grass is triangles too, and belongs behind the Crystals: see 'scenery'.
+      params: { fishCount: 1, jellyfishCount: 1, seabed: false },
       drawCrystals,
     });
     scene.setup(ctx);
@@ -642,10 +658,11 @@ describe('UnderwaterScene', () => {
         const { scene, ctx } = sceneWith(1, 0);
         const fish = fishOf(scene)[0];
         // Right of the column and swimming left, toward it.
-        Object.assign(fish, { pattern, y: 300, direction: Math.PI, heading: -1 });
+        Object.assign(fish, { pattern, y: 300, direction: Math.PI });
         fish.x = COLUMN + 20;
         fish.phase = pattern === 'circling' ? Math.PI / 2 : 0;
         fish.centerX = fish.x;
+        fish.school.heading = -1;
         for (let i = 0; i < 10; i++) scene.update(ctx); // settles its body on its course
         fish.x = COLUMN + 20;
         expect(Math.cos(fish.facing)).toBeLessThan(0);
@@ -668,13 +685,13 @@ describe('UnderwaterScene', () => {
     it('keeps a fleeing fish on course when another note lands ahead of it', () => {
       const { scene, ctx } = sceneWith(1, 0);
       const fish = fishOf(scene)[0];
-      Object.assign(fish, { pattern: 'traveling', heading: 1, x: COLUMN + 5 });
+      Object.assign(fish, { pattern: 'traveling', direction: 0, x: COLUMN + 5 });
       scene.onNoteOn(note(1, 60), ctx);
 
       scene.onNoteOn(note(1, 62), ctx); // its column is to the fish's right
 
       expect(crystalCenterX(62, ctx.width)).toBeGreaterThan(fish.x);
-      expect(fish.heading).toBe(1);
+      expect(Math.cos(fish.direction)).toBeGreaterThan(0);
     });
 
     it('makes a jellyfish start squeezing at once, without its bell jumping', () => {
@@ -696,6 +713,295 @@ describe('UnderwaterScene', () => {
       expect(jelly.pulsePhase).toBeLessThan(0.3); // contracting
       expect(after).toHaveLength(before.length);
       after.forEach((value, i) => expect(value).toBeCloseTo(before[i], 6));
+    });
+  });
+
+  describe('depth', () => {
+    /** The x of everything the scene moves the origin to, in the order it is drawn. */
+    function drawnOrigins(scene: UnderwaterScene, ctx: SceneContext): number[] {
+      const origins: number[] = [];
+      const p = new RecordingP5();
+      p.translate = (...args: number[]) => void origins.push(args[0]);
+      scene.draw({ ...ctx, p: p as unknown as P5Like });
+      return origins;
+    }
+
+    const bySize = (creatures: { x: number; size: number }[]) =>
+      [...creatures].sort((a, b) => a.size - b.size).map((c) => c.x);
+
+    it('draws small, far creatures before big, near ones, also after a count changes', () => {
+      vi.spyOn(Math, 'random').mockImplementation(seededRandom(3));
+      for (const counts of [
+        { fishCount: 9, jellyfishCount: 0 },
+        { fishCount: 0, jellyfishCount: 9 },
+      ]) {
+        const scene = new UnderwaterScene();
+        const ctx = makeCtx({ params: { ...counts, submarine: false } });
+        scene.setup(ctx);
+        const creatures = () => [...fishOf(scene), ...jellyfishOf(scene)];
+        expect(drawnOrigins(scene, ctx)).toEqual(bySize(creatures()));
+
+        ctx.params = {
+          fishCount: counts.fishCount && 14,
+          jellyfishCount: counts.jellyfishCount && 14,
+          submarine: false,
+        };
+        scene.update(ctx);
+        expect(creatures()).toHaveLength(14);
+        expect(drawnOrigins(scene, ctx)).toEqual(bySize(creatures()));
+      }
+    });
+
+    it('sets the submarine among the creatures, with far ones behind it and near ones in front', () => {
+      vi.spyOn(Math, 'random').mockImplementation(seededRandom(3));
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ params: { fishCount: 0, jellyfishCount: 12 } });
+      scene.setup(ctx);
+      surfaceSubmarine(scene, ctx, 200);
+
+      const origins = drawnOrigins(scene, ctx);
+      const at = origins.indexOf(submarineOf(scene).x);
+
+      expect(at).toBeGreaterThan(0);
+      expect(at).toBeLessThan(origins.length - 1);
+    });
+
+    it('spends less drawing on a far creature than on a near one', () => {
+      const verticesAt = (size: number): number => {
+        const scene = new UnderwaterScene();
+        const ctx = makeCtx({
+          params: {
+            fishCount: 1,
+            jellyfishCount: 0,
+            submarine: false,
+            seabed: false,
+            lightRays: false,
+          },
+        });
+        scene.setup(ctx);
+        fishOf(scene)[0].size = size;
+        let vertices = 0;
+        const p = new RecordingP5();
+        p.vertex = () => void vertices++;
+        scene.draw({ ...ctx, p: p as unknown as P5Like });
+        return vertices;
+      };
+
+      expect(verticesAt(8)).toBeLessThan(verticesAt(23) * 0.75);
+    });
+  });
+
+  describe('schools', () => {
+    /** Room a school has outside both edges together before it wraps, for the largest fish. */
+    const WRAP_ROOM = 2 * 23 * 2 * 1.25;
+
+    function schoolsOf(scene: UnderwaterScene): FishInternal[][] {
+      const schools = new Map<object, FishInternal[]>();
+      for (const fish of fishOf(scene)) {
+        if (fish.pattern !== 'traveling') continue;
+        schools.set(fish.school, [...(schools.get(fish.school) ?? []), fish]);
+      }
+      return [...schools.values()];
+    }
+
+    /** Sideways offsets of a school's fish from its first, the short way round the canvas. */
+    function offsets(school: FishInternal[], width: number): number[] {
+      const period = width + WRAP_ROOM;
+      return school.map((fish) => {
+        const dx = fish.x - school[0].x;
+        return dx - period * Math.round(dx / period);
+      });
+    }
+
+    function swim(seed: number) {
+      vi.spyOn(Math, 'random').mockImplementation(seededRandom(seed));
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({
+        width: 1600,
+        height: 800,
+        chromaKeyHeight: 800 / 3,
+        params: { fishCount: 24, jellyfishCount: 0, bubbleCount: 0, submarine: false },
+      });
+      scene.setup(ctx);
+      return { scene, ctx };
+    }
+
+    it('deals fish into two equal schools crossing opposite ways, the rest swimming alone', () => {
+      const { scene } = swim(5);
+      const schools = schoolsOf(scene);
+
+      expect(schools.map((school) => school.length)).toEqual([8, 8]);
+      expect(schools[0][0].school.heading).toBe(-schools[1][0].school.heading);
+    });
+
+    it('keeps each school together and on course, edges included, without bunching into a column', () => {
+      for (const seed of [5, 19, 42]) {
+        const { scene, ctx } = swim(seed);
+        for (let frame = 1; frame <= 3000; frame++) {
+          scene.update(ctx);
+          if (frame < 600 || frame % 100 !== 0) continue;
+          for (const school of schoolsOf(scene)) {
+            const dx = offsets(school, ctx.width);
+            const length = Math.max(...dx) - Math.min(...dx);
+            expect(length).toBeGreaterThan(40);
+            expect(length).toBeLessThan(400);
+            for (const fish of school) {
+              expect(Math.cos(fish.direction) * fish.school.heading).toBeGreaterThan(0);
+            }
+          }
+        }
+      }
+    });
+
+    it('scatters from a note, then finds its course again', () => {
+      const { scene, ctx } = swim(5);
+      for (let i = 0; i < 300; i++) scene.update(ctx);
+      const school = schoolsOf(scene)[0];
+      const { heading } = school[0].school;
+      const offCourse = () =>
+        school.filter((fish) => Math.cos(fish.direction) * heading <= 0).length;
+      // Play the key just ahead of a fish, so that fleeing it means turning back.
+      const ahead = Array.from({ length: 60 }, (_, i) => 36 + i).find((midi) => {
+        const gap = (crystalCenterX(midi, ctx.width) - school[0].x) * heading;
+        return gap > 0 && gap < 60;
+      });
+      if (ahead === undefined) throw new Error('no key ahead of the school');
+      expect(offCourse()).toBe(0);
+
+      scene.onNoteOn(note(1, ahead), ctx);
+      expect(offCourse()).toBeGreaterThan(0);
+
+      for (let i = 0; i < 400; i++) scene.update(ctx);
+      expect(offCourse()).toBe(0);
+    });
+  });
+
+  describe('scenery', () => {
+    const BARE = { fishCount: 0, jellyfishCount: 0, bubbleCount: 0, submarine: false };
+
+    /** How many shapes the scene draws before and after the Crystals, the water's bands aside. */
+    function shapesAroundCrystals(params: SceneContext['params']) {
+      const scene = new UnderwaterScene();
+      const p = new RecordingP5();
+      const count = { before: 0, after: 0 };
+      let side: 'before' | 'after' = 'before';
+      p.endShape = () => void count[side]++;
+      const ctx = makeCtx({
+        p: p as unknown as P5Like,
+        params,
+        drawCrystals: () => (side = 'after'),
+      });
+      scene.setup(ctx);
+      scene.update(ctx);
+      scene.draw(ctx);
+      return count;
+    }
+
+    it('draws the light rays and seabed behind the Crystals, each with its own switch', () => {
+      const none = shapesAroundCrystals({ ...BARE, lightRays: false, seabed: false });
+      const rays = shapesAroundCrystals({ ...BARE, lightRays: true, seabed: false });
+      const seabed = shapesAroundCrystals({ ...BARE, lightRays: false, seabed: true });
+      const byDefault = shapesAroundCrystals(BARE);
+
+      expect(none).toEqual({ before: 0, after: 0 });
+      expect(rays.before).toBeGreaterThan(0);
+      expect(seabed.before).toBeGreaterThan(0);
+      expect(byDefault).toEqual({ before: rays.before + seabed.before, after: 0 });
+    });
+
+    it('keeps the scenery out of the band, however it falls and sways', () => {
+      for (const seed of [1, 2, 3, 4, 5]) {
+        vi.spyOn(Math, 'random').mockImplementation(seededRandom(seed * 977));
+        const scene = new UnderwaterScene();
+        const p = new ExtentP5();
+        const ctx = makeCtx({
+          p: p as unknown as P5Like,
+          width: 1600,
+          height: 800,
+          chromaKeyHeight: 800 / 3,
+          params: BARE,
+        });
+        scene.setup(ctx);
+        for (let frame = 0; frame < 200; frame++) {
+          scene.update(ctx);
+          scene.draw(ctx);
+        }
+        expect(p.maxY).toBeLessThanOrEqual(ctx.height - ctx.chromaKeyHeight + 1e-9);
+      }
+    });
+  });
+
+  describe('at 1920x1080', () => {
+    const FULL_HD = { width: 1920, height: 1080, chromaKeyHeight: 360 };
+
+    it('scales the picture up with the canvas, and leaves 1600x800 as it is', () => {
+      const scalesAt = (size: Partial<SceneContext>): number[] => {
+        const scene = new UnderwaterScene();
+        const scales: number[] = [];
+        const p = Object.assign(new RecordingP5(), {
+          scale: (factor: number) => void scales.push(factor),
+        });
+        const ctx = makeCtx({ ...size, p: p as unknown as P5Like });
+        scene.setup(ctx);
+        scene.draw(ctx);
+        return scales;
+      };
+
+      const fullHd = scalesAt(FULL_HD);
+      expect(fullHd.length).toBeGreaterThan(0);
+      for (const factor of fullHd) expect(factor).toBeCloseTo(1.2);
+      expect(scalesAt({ width: 1600, height: 800, chromaKeyHeight: 800 / 3 })).toEqual([]);
+    });
+
+    it("lines a note's bubbles up with its Crystal on the canvas", () => {
+      const scene = new UnderwaterScene();
+      const ctx = makeCtx({ ...FULL_HD, params: { fishCount: 0, jellyfishCount: 0 } });
+      scene.setup(ctx);
+
+      scene.onNoteOn(note(1, 84), ctx);
+
+      for (const bubble of activePuffs(scene)) {
+        const offset = bubble.x * 1.2 - crystalCenterX(84, ctx.width);
+        expect(Math.abs(offset)).toBeLessThanOrEqual(9 * 1.2 + 1e-9);
+      }
+    });
+
+    it('never paints into the band', () => {
+      vi.spyOn(Math, 'random').mockImplementation(seededRandom(7));
+      const scene = new UnderwaterScene();
+      const p = new ExtentP5();
+      const ctx = makeCtx({
+        ...FULL_HD,
+        p: p as unknown as P5Like,
+        params: { fishCount: 40, jellyfishCount: 20, creatureSpeed: 3, bubbleCount: 80 },
+      });
+      scene.setup(ctx);
+
+      for (let frame = 0; frame < 600; frame++) {
+        if (frame % 20 === 0) scene.onNoteOn(note(1, 36 + (frame % 60)), ctx);
+        scene.update(ctx);
+        scene.draw(ctx);
+      }
+
+      expect(p.maxY).toBeLessThanOrEqual(720 + 1e-9);
+    });
+
+    it('leaves no fish stranded offscreen after switching down to 1600x800', () => {
+      for (const seed of [1, 2, 3, 4, 5]) {
+        vi.spyOn(Math, 'random').mockImplementation(seededRandom(seed * 977));
+        const scene = new UnderwaterScene();
+        const ctx = makeCtx({ ...FULL_HD, params: { fishCount: 40, jellyfishCount: 0 } });
+        scene.setup(ctx);
+        Object.assign(ctx, { width: 1600, height: 800, chromaKeyHeight: 800 / 3 });
+        const seen = new Set<FishInternal>();
+
+        for (let frame = 0; frame < 2000; frame++) {
+          scene.update(ctx);
+          for (const fish of fishOf(scene)) if (fish.x > 0 && fish.x < 1600) seen.add(fish);
+        }
+
+        expect(seen.size).toBe(40);
+      }
     });
   });
 
