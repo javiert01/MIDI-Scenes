@@ -40,6 +40,7 @@ export interface P5Like {
   pop(): void;
   translate(x: number, y: number): void;
   rotate(angle: number): void;
+  scale(factor: number): void;
   millis(): number;
   remove(): void;
 }

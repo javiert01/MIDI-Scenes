@@ -144,6 +144,10 @@ class StubP5 implements P5Like {
     this.calls.push({ name: 'rotate', args: [angle] });
   }
 
+  scale(factor: number) {
+    this.calls.push({ name: 'scale', args: [factor] });
+  }
+
   millis(): number {
     return this.clock;
   }

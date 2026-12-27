@@ -11,6 +11,10 @@ interface Bounds {
   visHeight: number;
 }
 
+/** The canvas the scene is laid out for; see sceneScale. */
+const REFERENCE_WIDTH = 1600;
+const REFERENCE_HEIGHT = 800;
+
 const DEFAULT_FISH_COUNT = 20;
 const DEFAULT_JELLYFISH_COUNT = 10;
 const DEFAULT_CREATURE_SPEED = 1;
@@ -26,7 +30,18 @@ const FISH_COLORS: Record<FishPattern, RgbColor> = {
   circling: [50, 120, 220],
   wandering: [60, 200, 150],
 };
-const FISH_PATTERNS = Object.keys(FISH_COLORS) as FishPattern[];
+/**
+ * What each fish does, dealt out in turn by its place in the population, so whatever the
+ * Fish Count two thirds swim in equal schools and the rest circle or wander alone.
+ */
+const FISH_ROLES: { pattern: FishPattern; school: number }[] = [
+  { pattern: 'traveling', school: 0 },
+  { pattern: 'traveling', school: 1 },
+  { pattern: 'circling', school: 0 },
+  { pattern: 'traveling', school: 0 },
+  { pattern: 'traveling', school: 1 },
+  { pattern: 'wandering', school: 0 },
+];
 
 const JELLYFISH_COLORS: RgbColor[] = [
   [130, 200, 235],
@@ -55,8 +70,27 @@ const FISH_WALL_TURN = 0.05;
 /** Per-frame easing of a wandering fish's pitch back toward level: fish do not swim vertically. */
 const FISH_LEVELING = 0.008;
 
-const FISH_MIN_SIZE = 10;
-const FISH_MAX_SIZE = 18;
+const FISH_MIN_SIZE = 8;
+const FISH_MAX_SIZE = 23;
+/** Below this nearness a creature is too small to show its fine detail, so none is drawn. */
+const DETAIL_NEARNESS = 0.35;
+/** How much of the water's color the farthest creature takes on. */
+const FAR_HAZE = 0.4;
+
+/** Size of the fish in each school: one near, one far off. */
+const SCHOOL_SIZES = [15.5, 10.5];
+const SCHOOL_SIZE_VARIANCE = 1.5;
+const SCHOOL_SPREAD_X = 130;
+const SCHOOL_SPREAD_Y = 45;
+/** Closest two fish in a school come before steering apart, in fish sizes. */
+const SCHOOL_SPACING = 3.2;
+/** Distance from the school's centre at which its pull on a fish is full, px. */
+const SCHOOL_PULL_RANGE = 110;
+const SCHOOL_LENGTH = 85;
+const SCHOOL_TURN = 0.04;
+/** Steepest a school climbs or dives as it roams, as a slope. */
+const SCHOOL_SLOPE = 0.22;
+
 /** Fastest a fish's pace can drive its tail, so a boosted fast fish doesn't strobe. */
 const FISH_MAX_BEAT_PACE = 3;
 const FISH_HALF_LENGTH = 0.85; // in fish sizes
@@ -79,8 +113,8 @@ const FISH_PROFILE = Array.from({ length: FISH_BODY_SEGMENTS + 1 }, (_, i) => {
 // The swimming bend of the fish being drawn, reused so drawing allocates nothing.
 const fishSpine = new Float32Array(FISH_BODY_SEGMENTS + 1);
 
-const JELLYFISH_MIN_SIZE = 18;
-const JELLYFISH_MAX_SIZE = 34;
+const JELLYFISH_MIN_SIZE = 14;
+const JELLYFISH_MAX_SIZE = 40;
 const JELLYFISH_BOOST_PULSE_SCALE = 3;
 const JELLYFISH_BOOST_SIZE_SCALE = 0.2;
 const JELLYFISH_BOOST_THRUST_SCALE = 3;
@@ -169,15 +203,67 @@ const SUB_HAZE = 0.15;
 const SUB_LIGHT: RgbColor = [255, 196, 110];
 const SUB_GLOW = [1.5, 1.25];
 const SUB_PORTHOLES = [-0.2, 0.02, 0.24]; // along the hull, in lengths from centre
-const SUB_BEAM = [0.9, 0.65, 0.4]; // headlight wedges' reach, in lengths
+const SUB_BEAM_REACH = 1.5; // in lengths
+/** Half the beam's height at its far end, in hull heights; stays within submarineReachBelow. */
+const SUB_BEAM_FLARE = 1.1;
+const SUB_BEAM_SLICES = 10;
+const SUB_BEAM_SPREADS = [1, 0.6, 0.3]; // nested cones, so its edges are soft too
+/** Where it cruises among the creatures: farther ones pass behind it, nearer ones in front. */
+const SUB_NEARNESS = 0.25;
 const SUB_NOSE_SEGMENTS = 10;
+
+const RAY_COUNT = 5;
+const RAY_SLICES = 10;
+const RAY_SPREADS = [1, 0.66, 0.33]; // nested shafts, brightest down the middle
+const RAY_ALPHA = 11;
+const RAY_COLOR: RgbColor = [170, 225, 235];
+/** How far a ray leans sideways over its whole length, as a share of the area's height. */
+const RAY_LEAN = 0.42;
+
+const DUNE_SEGMENTS = 32;
+const KELP_COUNT = 11;
+const KELP_SEGMENTS = 8;
+const GRASS_TUFTS = 12;
+const GRASS_BLADES = 5;
+const ROCK_COUNT = 5;
+const ROCK_POINTS = 9;
+const SAND_COLOR: RgbColor = [150, 140, 110];
+const KELP_COLOR: RgbColor = [40, 120, 80];
 
 function randomRange(min: number, max: number): number {
   return min + Math.random() * (max - min);
 }
 
+/**
+ * Canvas pixels per scene unit. Everything is sized and moved in scene units, pixels at
+ * 1600x800, so a bigger canvas shows the same picture larger rather than smaller creatures.
+ */
+function sceneScale(ctx: SceneContext): number {
+  return Math.max(1, Math.min(ctx.width / REFERENCE_WIDTH, ctx.height / REFERENCE_HEIGHT));
+}
+
+/** The visualization area, in scene units. */
 function boundsOf(ctx: SceneContext): Bounds {
-  return { width: ctx.width, visHeight: ctx.height - ctx.chromaKeyHeight };
+  const scale = sceneScale(ctx);
+  return { width: ctx.width / scale, visHeight: (ctx.height - ctx.chromaKeyHeight) / scale };
+}
+
+/** Runs `draw` with the canvas scaled to scene units. */
+function inSceneUnits(p: P5Like, scale: number, draw: () => void): void {
+  p.push();
+  if (scale !== 1) p.scale(scale);
+  draw();
+  p.pop();
+}
+
+/** How near a creature of this size reads, 0 the farthest to 1 the nearest: smaller is farther. */
+function nearnessOf(size: number, min: number, max: number): number {
+  return Math.min(Math.max((size - min) / (max - min), 0), 1);
+}
+
+/** A size between the two, small ones more common: most of the water is far away. */
+function randomSize(min: number, max: number): number {
+  return min + (max - min) * Math.pow(Math.random(), 1.4);
 }
 
 /**
@@ -219,8 +305,27 @@ function raiseBoost(item: { boost: number }, strength: number): void {
   item.boost = Math.max(item.boost, strength);
 }
 
-function randomPattern(): FishPattern {
-  return FISH_PATTERNS[Math.floor(Math.random() * FISH_PATTERNS.length)];
+/** Fish that travel together, after Nature of Code's flocking (see steerWithSchool). */
+interface School {
+  /** Which way it crosses the canvas: 1 rightward, -1 leftward. */
+  heading: number;
+  size: number;
+  /** Where its fish first appear. */
+  x: number;
+  y: number;
+  /** Position within its slow climb and dive. */
+  phase: number;
+}
+
+function spawnSchools({ width, visHeight }: Bounds): School[] {
+  const heading = Math.random() < 0.5 ? 1 : -1;
+  return SCHOOL_SIZES.map((size, i) => ({
+    heading: i % 2 === 0 ? heading : -heading,
+    size,
+    x: randomRange(0.15, 0.85) * width,
+    y: randomRange(0.2, 0.7) * visHeight,
+    phase: randomRange(0, TWO_PI),
+  }));
 }
 
 /** Wraps a horizontal position that has drifted past the canvas edge back to the opposite edge. */
@@ -249,19 +354,20 @@ interface Fish {
   direction: number;
   /** The angle its body is drawn at: `direction`, but swinging round to it over a few frames. */
   facing: number;
-  /** Which way a traveling fish crosses the canvas: 1 rightward, -1 leftward. */
-  heading: number;
+  /** The school a traveling fish belongs to; the other patterns ignore it. */
+  school: School;
+  /** Where along its school it likes to swim, px from the centre, so a school is not a column. */
+  station: number;
   /** Which way round a circling fish swims its orbit: 1 or -1. */
   orbit: number;
   frequency: number;
-  amplitude: number;
   pattern: FishPattern;
   color: RgbColor;
   centerX: number;
   centerY: number;
   radiusX: number;
   radiusY: number;
-  /** Position along a traveling fish's bob or a circling fish's orbit. */
+  /** Position along a circling fish's orbit. */
   phase: number;
   /** A wandering fish's current change of direction, radians per frame. */
   turnRate: number;
@@ -282,24 +388,35 @@ function fishReach(size: number): number {
   return size * FISH_REACH * (1 + FISH_BOOST_SIZE_SCALE);
 }
 
-function spawnFish({ width, visHeight }: Bounds): Fish {
-  const size = randomRange(FISH_MIN_SIZE, FISH_MAX_SIZE);
+function spawnFish({ width, visHeight }: Bounds, schools: School[], index: number): Fish {
+  const role = FISH_ROLES[index % FISH_ROLES.length];
+  const { pattern } = role;
+  const school = schools[role.school];
+  const schooled = pattern === 'traveling';
+  const size = schooled
+    ? school.size + randomRange(-SCHOOL_SIZE_VARIANCE, SCHOOL_SIZE_VARIANCE)
+    : randomSize(FISH_MIN_SIZE, FISH_MAX_SIZE);
   const reach = fishReach(size);
-  const x = randomRange(0, width);
-  const y = clampVertical(randomRange(0, visHeight), reach, reach, visHeight);
-  const direction = randomRange(0, TWO_PI);
-  const pattern = randomPattern();
+  const x = schooled
+    ? school.x + randomRange(-SCHOOL_SPREAD_X, SCHOOL_SPREAD_X)
+    : randomRange(0, width);
+  const depth = schooled
+    ? school.y + randomRange(-SCHOOL_SPREAD_Y, SCHOOL_SPREAD_Y)
+    : randomRange(0, visHeight);
+  const y = clampVertical(depth, reach, reach, visHeight);
+  const direction = schooled ? Math.atan2(0, school.heading) : randomRange(0, TWO_PI);
   return {
     x,
     y,
     size,
-    speed: randomRange(1, 2.5),
+    // A school's fish differ little in speed, or it would never hold together.
+    speed: schooled ? randomRange(1.4, 1.7) : randomRange(1, 2.5),
     direction,
     facing: direction,
-    heading: Math.cos(direction) < 0 ? -1 : 1,
+    school,
+    station: randomRange(-SCHOOL_LENGTH, SCHOOL_LENGTH),
     orbit: 1,
     frequency: randomRange(0.5, 1.5),
-    amplitude: randomRange(10, 30),
     pattern,
     color: FISH_COLORS[pattern],
     centerX: x,
@@ -351,12 +468,10 @@ function startleFish(fish: Fish, x: number, strength: number): void {
   if (fleeing) return;
   const away = fish.x < x ? -1 : 1;
   switch (fish.pattern) {
-    case 'traveling':
-      fish.heading = away;
-      break;
     case 'circling':
       if (-Math.sin(fish.phase) * fish.orbit * away < 0) fish.orbit = -fish.orbit;
       break;
+    case 'traveling':
     case 'wandering':
       fish.direction = Math.atan2(
         Math.sin(fish.direction),
@@ -366,13 +481,72 @@ function startleFish(fish: Fish, x: number, strength: number): void {
   }
 }
 
-function updateFish(fish: Fish, frame: number, bounds: Bounds, speedScale: number): void {
-  swimFish(fish, frame, bounds, speedScale);
+function updateFish(
+  fish: Fish,
+  all: Fish[],
+  frame: number,
+  bounds: Bounds,
+  speedScale: number,
+): void {
+  swimFish(fish, all, frame, bounds, speedScale);
   fish.facing = turnToward(fish.facing, fish.direction, FISH_TURN_RATE);
+}
+
+/** Sideways room outside each edge that every schooling fish wraps at, so a school wraps as one. */
+const SCHOOL_MARGIN = fishReach(FISH_MAX_SIZE);
+
+/**
+ * Nature of Code's flocking: a fish turns toward a blend of its school's course, its
+ * mates' average heading (alignment) and centre (cohesion), and away from any mate too
+ * close (separation). Distances wrap with the canvas, so a school crossing an edge stays
+ * whole. Returns how much to scale its speed by, so stragglers catch up.
+ */
+function steerWithSchool(fish: Fish, all: Fish[], width: number, speedScale: number): number {
+  const { school } = fish;
+  const period = width + 2 * SCHOOL_MARGIN;
+  const spacing = fish.size * SCHOOL_SPACING;
+  let mates = 0;
+  // Measured from where the fish's own station puts it, not from the fish itself.
+  let centreX = 0;
+  let centreY = 0;
+  let alignX = 0;
+  let alignY = 0;
+  let apartX = 0;
+  let apartY = 0;
+  for (const mate of all) {
+    if (mate === fish || mate.pattern !== 'traveling' || mate.school !== school) continue;
+    let dx = mate.x - fish.x;
+    dx -= period * Math.round(dx / period);
+    const dy = mate.y - fish.y;
+    mates++;
+    centreX += dx - mate.station + fish.station;
+    centreY += dy;
+    alignX += Math.cos(mate.direction);
+    alignY += Math.sin(mate.direction);
+    const d = Math.hypot(dx, dy) || 1;
+    if (d < spacing) {
+      const push = 1 - d / spacing;
+      apartX -= (dx / d) * push;
+      apartY -= (dy / d) * push;
+    }
+  }
+
+  let goalX = school.heading;
+  let goalY = Math.sin(school.phase) * SCHOOL_SLOPE;
+  let pull = 0;
+  if (mates > 0) {
+    pull = Math.min(Math.max(centreX / mates / SCHOOL_PULL_RANGE, -1), 1);
+    const pullY = Math.min(Math.max(centreY / mates / SCHOOL_PULL_RANGE, -1), 1);
+    goalX += (alignX / mates) * 0.4 + pull * 0.3 + apartX * 0.6;
+    goalY += (alignY / mates) * 0.4 + pullY * 0.8 + apartY * 1.4;
+  }
+  fish.direction = turnToward(fish.direction, Math.atan2(goalY, goalX), SCHOOL_TURN * speedScale);
+  return 1 + pull * school.heading * 0.35;
 }
 
 function swimFish(
   fish: Fish,
+  all: Fish[],
   frame: number,
   { width, visHeight }: Bounds,
   speedScale: number,
@@ -385,15 +559,19 @@ function swimFish(
 
   switch (fish.pattern) {
     case 'traveling': {
-      const margin = reach + fish.amplitude;
-      const phaseStep = 0.02 * fish.frequency * pace;
-      const xVel = fish.heading * speed;
-      fish.phase += phaseStep;
-      fish.centerY = clampVertical(fish.centerY, margin, margin, visHeight);
-      fish.x += xVel;
-      fish.y = fish.centerY + Math.sin(fish.phase) * fish.amplitude;
-      fish.direction = Math.atan2(Math.cos(fish.phase) * fish.amplitude * phaseStep, xVel);
-      break;
+      // A startled fish scatters on its own; it finds its school again as it calms.
+      const fleeing = fish.boost > FISH_FLEEING_BOOST;
+      const catchUp = fleeing ? 1 : steerWithSchool(fish, all, width, speedScale);
+      steerFromWalls(fish, reach, visHeight);
+      fish.x += speed * catchUp * Math.cos(fish.direction);
+      fish.y = clampVertical(
+        fish.y + speed * catchUp * Math.sin(fish.direction),
+        reach,
+        reach,
+        visHeight,
+      );
+      fish.x = wrapHorizontal(fish.x, SCHOOL_MARGIN, width);
+      return;
     }
     case 'circling': {
       // The orbit is fitted to the area each frame, so it survives a resolution change.
@@ -439,12 +617,13 @@ function traceFishStrip(
   halfDepth: number,
   from: number,
   to: number,
+  step: number,
 ): void {
   p.beginShape();
-  for (let i = 0; i <= FISH_BODY_SEGMENTS; i++) {
+  for (let i = 0; i <= FISH_BODY_SEGMENTS; i += step) {
     p.vertex(fishBodyX(i, halfLength), fishSpine[i] + FISH_PROFILE[i] * halfDepth * from);
   }
-  for (let i = FISH_BODY_SEGMENTS; i >= 0; i--) {
+  for (let i = FISH_BODY_SEGMENTS; i >= 0; i -= step) {
     p.vertex(fishBodyX(i, halfLength), fishSpine[i] + FISH_PROFILE[i] * halfDepth * to);
   }
   p.endShape('close');
@@ -478,6 +657,7 @@ function drawFishTail(
   halfLength: number,
   swimPhase: number,
   pale: RgbColor,
+  detailed: boolean,
 ): void {
   const baseX = -halfLength * 0.96;
   const baseY = fishSpine[FISH_BODY_SEGMENTS];
@@ -494,6 +674,7 @@ function drawFishTail(
   p.vertex(tipX, baseY + sway + spread);
   p.vertex(baseX - size * FISH_TAIL_LENGTH * 0.6, baseY + sway * 0.6 + spread * 0.62);
   p.endShape('close');
+  if (!detailed) return;
 
   p.noFill();
   p.stroke(pale[0], pale[1], pale[2], 70);
@@ -507,14 +688,40 @@ function drawFishTail(
   p.endShape();
 }
 
+/** Lateral line and gill cover, one shape of three strokes. */
+function drawFishLines(
+  p: P5Like,
+  size: number,
+  halfLength: number,
+  halfDepth: number,
+  pale: RgbColor,
+  depth: number,
+): void {
+  p.stroke(pale[0], pale[1], pale[2], 75 * depth);
+  p.strokeWeight(Math.max(0.4, size * 0.025));
+  p.beginShape();
+  for (let i = 3; i <= FISH_BODY_SEGMENTS; i++) p.vertex(fishBodyX(i, halfLength), fishSpine[i]);
+  const gillX = fishBodyX(3, halfLength);
+  const gillY = halfDepth * FISH_PROFILE[3] * 0.62;
+  p.vertex(gillX + size * 0.05, fishSpine[3] - gillY, true);
+  p.vertex(gillX - size * 0.06, fishSpine[3]);
+  p.vertex(gillX - size * 0.06, fishSpine[3], true);
+  p.vertex(gillX + size * 0.05, fishSpine[3] + gillY);
+  p.endShape();
+}
+
 /**
  * Drawn back to front in the jellyfish's manner: a faint glow, translucent fins with
  * rays, then a body with a dark back, pale belly and pale rim, its details on top.
  * The swimming bend is a travelling wave down the spine that grows toward the tail,
  * after Nature of Code's oscillation chapter.
  */
-function drawFish(p: P5Like, fish: Fish): void {
-  const [r, g, b] = mixRgb(fish.color, WHITE, fish.boost * BOOST_WHITEN);
+function drawFish(p: P5Like, fish: Fish, water: RgbColor): void {
+  const near = nearnessOf(fish.size, FISH_MIN_SIZE, FISH_MAX_SIZE);
+  const detailed = near >= DETAIL_NEARNESS;
+  const step = detailed ? 1 : 2;
+  const hazed = mixRgb(fish.color, water, (1 - near) * FAR_HAZE);
+  const [r, g, b] = mixRgb(hazed, WHITE, fish.boost * BOOST_WHITEN);
   const size = fish.size * (1 + fish.boost * FISH_BOOST_SIZE_SCALE);
   const halfLength = size * FISH_HALF_LENGTH;
   const halfDepth = size * fish.bodyDepth;
@@ -522,7 +729,7 @@ function drawFish(p: P5Like, fish: Fish): void {
   // through zero when the fish points straight up or down, as if seen from behind.
   const roll = Math.max(Math.min(Math.cos(fish.facing) * 3, 1), -1);
   // As with the jellyfish, smaller reads as farther away: fainter, and lost in the water.
-  const depth = 0.7 + (0.3 * (fish.size - FISH_MIN_SIZE)) / (FISH_MAX_SIZE - FISH_MIN_SIZE);
+  const depth = 0.55 + 0.45 * near;
   const pale: RgbColor = [r + (255 - r) * 0.55, g + (255 - g) * 0.55, b + (255 - b) * 0.55];
   const backSide = roll < 0 ? 1 : -1;
 
@@ -542,7 +749,7 @@ function drawFish(p: P5Like, fish: Fish): void {
   }
 
   p.fill(r, g, b, 105 * depth);
-  drawFishTail(p, size, halfLength, fish.swimPhase, pale);
+  drawFishTail(p, size, halfLength, fish.swimPhase, pale, detailed);
 
   p.fill(r, g, b, 95 * depth);
   p.stroke(pale[0], pale[1], pale[2], 110 * depth);
@@ -552,29 +759,18 @@ function drawFish(p: P5Like, fish: Fish): void {
 
   p.noStroke();
   p.fill(r, g, b, 225 * depth);
-  traceFishStrip(p, halfLength, halfDepth, -1, 1);
+  traceFishStrip(p, halfLength, halfDepth, -1, 1, step);
   p.fill(r * 0.5, g * 0.55, b * 0.7, 175 * depth);
-  traceFishStrip(p, halfLength, halfDepth, -roll, -roll * 0.15);
+  traceFishStrip(p, halfLength, halfDepth, -roll, -roll * 0.15, step);
   p.fill(pale[0], pale[1], pale[2], 135 * depth);
-  traceFishStrip(p, halfLength, halfDepth, roll, roll * 0.3);
+  traceFishStrip(p, halfLength, halfDepth, roll, roll * 0.3, step);
 
   p.noFill();
   p.stroke(pale[0], pale[1], pale[2], 150 * depth);
   p.strokeWeight(Math.max(0.5, size * 0.045));
-  traceFishStrip(p, halfLength, halfDepth, -1, 1);
+  traceFishStrip(p, halfLength, halfDepth, -1, 1, step);
 
-  // Lateral line and gill cover, one shape of three strokes.
-  p.stroke(pale[0], pale[1], pale[2], 75 * depth);
-  p.strokeWeight(Math.max(0.4, size * 0.025));
-  p.beginShape();
-  for (let i = 3; i <= FISH_BODY_SEGMENTS; i++) p.vertex(fishBodyX(i, halfLength), fishSpine[i]);
-  const gillX = fishBodyX(3, halfLength);
-  const gillY = halfDepth * FISH_PROFILE[3] * 0.62;
-  p.vertex(gillX + size * 0.05, fishSpine[3] - gillY, true);
-  p.vertex(gillX - size * 0.06, fishSpine[3]);
-  p.vertex(gillX - size * 0.06, fishSpine[3], true);
-  p.vertex(gillX + size * 0.05, fishSpine[3] + gillY);
-  p.endShape();
+  if (detailed) drawFishLines(p, size, halfLength, halfDepth, pale, depth);
 
   // Pectoral fin, flapping at half the tail's beat.
   const finX = fishBodyX(4, halfLength);
@@ -648,12 +844,14 @@ function jellyfishReachBelow(size: number): number {
 }
 
 function spawnJellyfish({ width, visHeight }: Bounds): Jellyfish {
-  const size = randomRange(JELLYFISH_MIN_SIZE, JELLYFISH_MAX_SIZE);
+  const size = randomSize(JELLYFISH_MIN_SIZE, JELLYFISH_MAX_SIZE);
+  const near = nearnessOf(size, JELLYFISH_MIN_SIZE, JELLYFISH_MAX_SIZE);
   const above = jellyfishReachAbove(size);
   const below = jellyfishReachBelow(size);
   const x = randomRange(0, width);
   const y = clampVertical(randomRange(0, visHeight), above, below, visHeight);
-  const tentacleCount = Math.floor(randomRange(12, 18));
+  // Fewer on a far one, where they would only blur together.
+  const tentacleCount = Math.round(8 + 8 * near + randomRange(-1, 1));
   const jelly: Jellyfish = {
     x,
     y,
@@ -839,14 +1037,21 @@ function updateJellyfish(jelly: Jellyfish, { width, visHeight }: Bounds, speedSc
 }
 
 /** Traces the bell: over the dome, then back along an arched, scalloped margin. */
-function traceBell(p: P5Like, radius: number, height: number, tuck: number, scallop: number): void {
+function traceBell(
+  p: P5Like,
+  radius: number,
+  height: number,
+  tuck: number,
+  scallop: number,
+  step: number,
+): void {
   p.beginShape();
-  for (let i = 0; i <= BELL_SEGMENTS; i++) {
+  for (let i = 0; i <= BELL_SEGMENTS; i += step) {
     const shoulder = 1 - DOME_SIN[i];
     p.vertex(radius * DOME_COS[i] * (1 - tuck * shoulder * shoulder), -height * DOME_LIFT[i]);
   }
   const rim = radius * (1 - tuck);
-  for (let i = 1; i < BELL_MARGIN_SEGMENTS; i++) {
+  for (let i = 1; i < BELL_MARGIN_SEGMENTS; i += step) {
     const across = (i / BELL_MARGIN_SEGMENTS) * 2 - 1;
     const arch = -height * BELL_MARGIN_ARCH * (1 - across * across);
     const lobe = Math.abs(Math.sin(((across + 1) / 2) * PI * BELL_SCALLOPS));
@@ -858,20 +1063,30 @@ function traceBell(p: P5Like, radius: number, height: number, tuck: number, scal
 /**
  * Each tentacle fades and thins toward its tip, so segments are drawn a ring at a
  * time: the j-th segment of every tentacle shares one style, and is stroked as one
- * shape of separate sub-paths rather than a line call each.
+ * shape of separate sub-paths rather than a line call each. On a far jellyfish each
+ * ring is two segments long.
  */
-function drawTentacles(p: P5Like, jelly: Jellyfish, depth: number, pale: RgbColor): void {
+function drawTentacles(
+  p: P5Like,
+  jelly: Jellyfish,
+  depth: number,
+  pale: RgbColor,
+  detailed: boolean,
+): void {
   const { chain, size, tentacleCount } = jelly;
+  const ring = detailed ? 1 : 2;
   p.noFill();
-  for (let j = 0; j < TENTACLE_POINTS - 1; j++) {
+  for (let j = 0; j < TENTACLE_POINTS - 1; j += ring) {
     const fade = 1 - j / (TENTACLE_POINTS - 1);
     p.stroke(pale[0], pale[1], pale[2], 110 * depth * fade);
     p.strokeWeight(Math.max(0.5, size * 0.035 * fade));
     p.beginShape();
     for (let k = 0; k < tentacleCount; k++) {
-      const i = (k * TENTACLE_POINTS + j) * 2;
-      p.vertex(chain[i], chain[i + 1], true);
-      p.vertex(chain[i + 2], chain[i + 3]);
+      const end = Math.min(j + ring, TENTACLE_POINTS - 1);
+      for (let point = j; point <= end; point++) {
+        const i = (k * TENTACLE_POINTS + point) * 2;
+        p.vertex(chain[i], chain[i + 1], point === j);
+      }
     }
     p.endShape();
   }
@@ -882,7 +1097,13 @@ function drawTentacles(p: P5Like, jelly: Jellyfish, depth: number, pale: RgbColo
  * ribbon. As with the tentacles, the j-th segment of every edge shares a style and
  * is stroked in one shape.
  */
-function drawArms(p: P5Like, jelly: Jellyfish, depth: number, pale: RgbColor): void {
+function drawArms(
+  p: P5Like,
+  jelly: Jellyfish,
+  depth: number,
+  pale: RgbColor,
+  detailed: boolean,
+): void {
   const { chain, size, swayPhase, tentacleCount } = jelly;
   const armsStart = tentacleCount * TENTACLE_POINTS * 2;
   const frill = size * ARM_FRILL;
@@ -893,7 +1114,8 @@ function drawArms(p: P5Like, jelly: Jellyfish, depth: number, pale: RgbColor): v
     p.strokeWeight(Math.max(0.6, size * 0.06 * taper));
     // An arm's two edges overlap, and overlaps within one shape do not build up, so
     // each edge is its own shape: that keeps the doubled brightness of the ruffles.
-    for (let edge = -1; edge <= 1; edge += 2) {
+    // Far off, the ruffles are too fine to see and one edge stands for the arm.
+    for (let edge = detailed ? -1 : 1; edge <= 1; edge += 2) {
       p.beginShape();
       for (let a = 0; a < ARM_COUNT; a++) {
         const i = armsStart + a * ARM_POINTS * 2 + j * 2;
@@ -940,23 +1162,25 @@ function drawRadialCanals(p: P5Like, radius: number, height: number, tuck: numbe
  * the glow around the bell, the bell's translucent body, the darker cavity inside it,
  * the gonad rings and radial canals showing through, and a highlight on top.
  */
-function drawJellyfish(p: P5Like, jelly: Jellyfish): void {
-  const [r, g, b] = mixRgb(jelly.color, WHITE, jelly.boost * BOOST_WHITEN);
+function drawJellyfish(p: P5Like, jelly: Jellyfish, water: RgbColor): void {
+  const near = nearnessOf(jelly.size, JELLYFISH_MIN_SIZE, JELLYFISH_MAX_SIZE);
+  const detailed = near >= DETAIL_NEARNESS;
+  const hazed = mixRgb(jelly.color, water, (1 - near) * FAR_HAZE);
+  const [r, g, b] = mixRgb(hazed, WHITE, jelly.boost * BOOST_WHITEN);
   const contraction = contractionOf(jelly.pulsePhase);
   const radius = bellRadius(jelly, contraction);
   const height = bellHeight(jelly, contraction);
   const tuck = bellTuck(contraction);
   // The smaller a jellyfish, the farther away it reads: fainter, and lost in the water.
-  const depth =
-    0.65 + (0.35 * (jelly.size - JELLYFISH_MIN_SIZE)) / (JELLYFISH_MAX_SIZE - JELLYFISH_MIN_SIZE);
+  const depth = 0.5 + 0.5 * near;
   const pale: RgbColor = [r + (255 - r) * 0.55, g + (255 - g) * 0.55, b + (255 - b) * 0.55];
 
   p.push();
   // Square-ended segments cost less to rasterise than round ones, and at these
   // widths the caps are lost where segments meet.
   p.strokeCap('butt');
-  drawTentacles(p, jelly, depth, pale);
-  drawArms(p, jelly, depth, pale);
+  drawTentacles(p, jelly, depth, pale, detailed);
+  drawArms(p, jelly, depth, pale, detailed);
   p.strokeCap('round');
 
   p.translate(jelly.x, jelly.y);
@@ -972,11 +1196,11 @@ function drawJellyfish(p: P5Like, jelly: Jellyfish): void {
   p.fill(r, g, b, (78 + 60 * jelly.boost) * depth);
   p.stroke(pale[0], pale[1], pale[2], 165 * depth);
   p.strokeWeight(Math.max(0.8, jelly.size * 0.04));
-  traceBell(p, radius, height, tuck, jelly.size * BELL_SCALLOP);
+  traceBell(p, radius, height, tuck, jelly.size * BELL_SCALLOP, detailed ? 1 : 2);
 
   p.noStroke();
   p.fill(r * 0.45, g * 0.5, b * 0.65, 70 * depth);
-  traceBell(p, radius * 0.76, height * 0.74, tuck, 0);
+  traceBell(p, radius * 0.76, height * 0.74, tuck, 0, 2);
 
   p.noFill();
   p.stroke(pale[0], pale[1], pale[2], 125 * depth);
@@ -986,15 +1210,27 @@ function drawJellyfish(p: P5Like, jelly: Jellyfish): void {
     p.ellipse(across * radius, -height * 0.58, radius * 0.34 * foreshortened, height * 0.3);
   }
 
-  p.stroke(pale[0], pale[1], pale[2], 60 * depth);
-  p.strokeWeight(Math.max(0.5, jelly.size * 0.02));
-  drawRadialCanals(p, radius, height, tuck);
+  if (detailed) {
+    p.stroke(pale[0], pale[1], pale[2], 60 * depth);
+    p.strokeWeight(Math.max(0.5, jelly.size * 0.02));
+    drawRadialCanals(p, radius, height, tuck);
+  }
 
   p.noStroke();
   p.fill(255, 255, 255, 34 * depth);
   p.ellipse(-radius * 0.32, -height * 0.72, radius * 0.7, height * 0.3);
 
   p.pop();
+}
+
+function isJellyfish(creature: Fish | Jellyfish): creature is Jellyfish {
+  return 'chain' in creature;
+}
+
+function creatureNearness(creature: Fish | Jellyfish): number {
+  return isJellyfish(creature)
+    ? nearnessOf(creature.size, JELLYFISH_MIN_SIZE, JELLYFISH_MAX_SIZE)
+    : nearnessOf(creature.size, FISH_MIN_SIZE, FISH_MAX_SIZE);
 }
 
 interface Bubble {
@@ -1269,19 +1505,8 @@ function drawSubmarine(p: P5Like, sub: Submarine, water: RgbColor): void {
   p.push();
   p.translate(sub.x, sub.y);
 
-  // Headlight: stacked faint wedges from the nose, brighter on a note.
   p.noStroke();
-  p.fill(200, 235, 255, 5 + 16 * glow);
-  for (const reach of SUB_BEAM) {
-    p.triangle(
-      f * L * 0.5,
-      0,
-      f * (L * 0.5 + L * reach),
-      -H * reach,
-      f * (L * 0.5 + L * reach),
-      H * reach * 0.9,
-    );
-  }
+  drawHeadlight(p, f, glow);
 
   // A soft glow around the hull, as around the creatures.
   p.fill(r, g, b, 10 + 10 * glow);
@@ -1372,6 +1597,31 @@ function drawSubmarine(p: P5Like, sub: Submarine, water: RgbColor): void {
   p.pop();
 }
 
+/**
+ * The headlight: nested cones from the nose, cut into slices that each fade a little
+ * more than the last, so neither its reach nor its sides end in an edge.
+ */
+function drawHeadlight(p: P5Like, f: number, glow: number): void {
+  const noseX = SUB_LENGTH * 0.48;
+  const reach = SUB_LENGTH * SUB_BEAM_REACH;
+  for (let i = 0; i < SUB_BEAM_SLICES; i++) {
+    const from = i / SUB_BEAM_SLICES;
+    const to = (i + 1) / SUB_BEAM_SLICES;
+    const fade = (1 - from) * (1 - from);
+    p.fill(200, 235, 255, (11 + 24 * glow) * fade);
+    for (const spread of SUB_BEAM_SPREADS) {
+      const nearHalf = (3 + from * SUB_HEIGHT * SUB_BEAM_FLARE) * spread;
+      const farHalf = (3 + to * SUB_HEIGHT * SUB_BEAM_FLARE) * spread;
+      p.beginShape();
+      p.vertex(f * (noseX + reach * from), -nearHalf);
+      p.vertex(f * (noseX + reach * to), -farHalf);
+      p.vertex(f * (noseX + reach * to), farHalf);
+      p.vertex(f * (noseX + reach * from), nearHalf);
+      p.endShape('close');
+    }
+  }
+}
+
 /** The hull's outline: a tapered tail, straight flanks, then a half-round nose. */
 function traceSubHull(p: P5Like, f: number, L: number, half: number): void {
   const noseX = L * 0.5 - half;
@@ -1436,6 +1686,232 @@ function drawWaterBackground(p: P5Like, { width, visHeight }: Bounds, surface: R
   }
 }
 
+interface LightRay {
+  /** Where it enters the water, as a share of the width. */
+  x: number;
+  /** Its width at the surface; it widens as it goes down. */
+  width: number;
+  /** How far down it reaches, as a share of the area's height. */
+  reach: number;
+  phase: number;
+  rate: number;
+}
+
+/** Spread evenly with some jitter, so the rays never bunch up. */
+function spawnRays(): LightRay[] {
+  return Array.from({ length: RAY_COUNT }, (_, i) => ({
+    x: (i + randomRange(0.1, 0.9)) / RAY_COUNT - 0.08,
+    width: randomRange(35, 85),
+    reach: randomRange(0.6, 0.92),
+    phase: randomRange(0, TWO_PI),
+    rate: randomRange(0.004, 0.008),
+  }));
+}
+
+/**
+ * Sunlight slanting down from the surface. Each ray is nested shafts cut into slices
+ * that fade with depth, like the headlight; it sways and brightens slowly on its own.
+ */
+function drawRays(p: P5Like, rays: LightRay[], { width, visHeight }: Bounds): void {
+  p.noStroke();
+  for (const ray of rays) {
+    const x = ray.x * width + Math.sin(ray.phase * 0.7) * 18;
+    const lean = visHeight * (RAY_LEAN + 0.03 * Math.sin(ray.phase * 0.5));
+    const strength = RAY_ALPHA * (0.65 + 0.35 * Math.sin(ray.phase));
+    for (let i = 0; i < RAY_SLICES; i++) {
+      // Cut on whole pixels, or a faint seam would show between slices.
+      const top = Math.round((i / RAY_SLICES) * ray.reach * visHeight);
+      const bottom = Math.round(((i + 1) / RAY_SLICES) * ray.reach * visHeight);
+      const from = top / visHeight;
+      const to = bottom / visHeight;
+      const fade = Math.pow(1 - (i + 0.5) / RAY_SLICES, 1.6);
+      p.fill(RAY_COLOR[0], RAY_COLOR[1], RAY_COLOR[2], strength * fade);
+      for (const spread of RAY_SPREADS) {
+        const nearHalf = ray.width * (0.5 + from * 0.8) * spread;
+        const farHalf = ray.width * (0.5 + to * 0.8) * spread;
+        p.beginShape();
+        p.vertex(x + lean * from - nearHalf, top);
+        p.vertex(x + lean * from + nearHalf, top);
+        p.vertex(x + lean * to + farHalf, bottom);
+        p.vertex(x + lean * to - farHalf, bottom);
+        p.endShape('close');
+      }
+    }
+  }
+}
+
+/** A line of sand: its height above the floor is a few sines, so it can be read at any x. */
+interface Dune {
+  base: number;
+  swell: number;
+  phase: number;
+}
+
+interface Plant {
+  /** Where it is rooted, as a share of the width. */
+  x: number;
+  height: number;
+  phase: number;
+  /** Rooted in the far dune, so paler and behind the near one. */
+  far: boolean;
+}
+
+interface Rock {
+  x: number;
+  width: number;
+  height: number;
+  /** Each outline point's distance from the centre, 1 on average. */
+  outline: number[];
+}
+
+interface Seabed {
+  far: Dune;
+  near: Dune;
+  kelp: Plant[];
+  grass: Plant[];
+  rocks: Rock[];
+  /** Advances the current that sways the plants. */
+  sway: number;
+}
+
+function spawnPlants(count: number, minHeight: number, maxHeight: number): Plant[] {
+  return Array.from({ length: count }, (_, i) => ({
+    x: (i + randomRange(0.05, 0.95)) / count,
+    height: randomRange(minHeight, maxHeight),
+    phase: randomRange(0, TWO_PI),
+    far: i % 2 === 0,
+  }));
+}
+
+function spawnSeabed(): Seabed {
+  return {
+    far: { base: 42, swell: 15, phase: randomRange(0, TWO_PI) },
+    near: { base: 20, swell: 10, phase: randomRange(0, TWO_PI) },
+    kelp: spawnPlants(KELP_COUNT, 60, 135),
+    grass: spawnPlants(GRASS_TUFTS, 14, 28),
+    rocks: Array.from({ length: ROCK_COUNT }, (_, i) => ({
+      x: (i + randomRange(0.1, 0.9)) / ROCK_COUNT,
+      width: randomRange(26, 62),
+      height: randomRange(14, 30),
+      outline: Array.from({ length: ROCK_POINTS }, () => randomRange(0.86, 1.1)),
+    })),
+    sway: 0,
+  };
+}
+
+/** Height of the sand above the floor at `along`, a share of the width. */
+function duneHeight(dune: Dune, along: number): number {
+  return (
+    dune.base +
+    dune.swell *
+      (0.65 * Math.sin(along * 9 + dune.phase) + 0.35 * Math.sin(along * 21 - dune.phase))
+  );
+}
+
+function drawDune(p: P5Like, dune: Dune, { width, visHeight }: Bounds): void {
+  p.beginShape();
+  p.vertex(0, visHeight);
+  for (let i = 0; i <= DUNE_SEGMENTS; i++) {
+    const along = i / DUNE_SEGMENTS;
+    p.vertex(along * width, visHeight - duneHeight(dune, along));
+  }
+  p.vertex(width, visHeight);
+  p.endShape('close');
+}
+
+/** How far a plant leans at `t` of the way up: rooted at the base, trailing the current above. */
+function plantLean(plant: Plant, sway: number, t: number): number {
+  return plant.height * 0.16 * t * (Math.sin(sway + plant.phase - t * 2.2) + 0.25);
+}
+
+/** A tapering stem with leaves up alternate sides, bending in a wave that climbs it. */
+function drawKelp(p: P5Like, plant: Plant, x: number, rootY: number, sway: number): void {
+  p.beginShape();
+  for (let i = 0; i <= KELP_SEGMENTS; i++) {
+    const t = i / KELP_SEGMENTS;
+    p.vertex(x + plantLean(plant, sway, t) - 2.2 * (1 - t * 0.8), rootY - plant.height * t);
+  }
+  for (let i = KELP_SEGMENTS; i >= 0; i--) {
+    const t = i / KELP_SEGMENTS;
+    p.vertex(x + plantLean(plant, sway, t) + 2.2 * (1 - t * 0.8), rootY - plant.height * t);
+  }
+  p.endShape('close');
+  for (let i = 1; i <= KELP_SEGMENTS; i++) {
+    const t = i / KELP_SEGMENTS;
+    const side = i % 2 === 0 ? 1 : -1;
+    const stemX = x + plantLean(plant, sway, t);
+    const stemY = rootY - plant.height * t;
+    const length = plant.height * 0.2 * (1.15 - t * 0.55);
+    const droop = Math.sin(sway * 1.3 + plant.phase + i) * 3;
+    p.beginShape();
+    p.vertex(stemX, stemY);
+    p.vertex(stemX + side * length * 0.45, stemY - length * 0.6 + droop * 0.4);
+    p.vertex(stemX + side * length, stemY - length * 0.75 + droop);
+    p.vertex(stemX + side * length * 0.6, stemY - length * 0.22 + droop * 0.6);
+    p.endShape('close');
+  }
+}
+
+function drawGrass(p: P5Like, plant: Plant, x: number, rootY: number, sway: number): void {
+  for (let i = 0; i < GRASS_BLADES; i++) {
+    const fan = i / (GRASS_BLADES - 1) - 0.5;
+    const height = plant.height * (1 - Math.abs(fan) * 0.7);
+    const tipX = x + fan * plant.height * 1.1 + Math.sin(sway * 1.4 + plant.phase + i * 0.6) * 3;
+    p.triangle(x + fan * 9 - 1.6, rootY, x + fan * 9 + 1.6, rootY, tipX, rootY - height);
+  }
+}
+
+/** The part of a rock above the sand; its foot is sunk below the dune's line. */
+function drawRock(p: P5Like, rock: Rock, x: number, rootY: number): void {
+  p.beginShape();
+  for (let i = 0; i < ROCK_POINTS; i++) {
+    const a = PI + (PI * i) / (ROCK_POINTS - 1);
+    const reach = rock.outline[i];
+    p.vertex(x + Math.cos(a) * rock.width * 0.5 * reach, rootY + Math.sin(a) * rock.height * reach);
+  }
+  p.endShape('close');
+}
+
+/**
+ * Two dunes with rocks, kelp and grass, drawn far to near. Its colors are the water's
+ * own at that depth, the far dune hazed paler and the near one darker, so it follows
+ * the Water Color and never competes with the Crystals and creatures in front of it.
+ */
+function drawSeabed(p: P5Like, seabed: Seabed, bounds: Bounds, surface: RgbColor): void {
+  const { width, visHeight } = bounds;
+  const deep: RgbColor = [surface[0] * 0.25, surface[1] * 0.41, surface[2] * 0.48];
+  const sand = mixRgb(deep, SAND_COLOR, 0.2);
+  const farColor = mixRgb(sand, surface, 0.2);
+  const nearColor = mixRgb(sand, deep, 0.75);
+  p.noStroke();
+  for (const far of [true, false]) {
+    const dune = far ? seabed.far : seabed.near;
+    const color = far ? farColor : nearColor;
+    const leaf = mixRgb(color, KELP_COLOR, far ? 0.22 : 0.3);
+    p.fill(leaf[0], leaf[1], leaf[2]);
+    for (const plant of seabed.kelp) {
+      if (plant.far !== far) continue;
+      const rootY = visHeight - duneHeight(dune, plant.x) + 4;
+      drawKelp(p, plant, plant.x * width, rootY, seabed.sway);
+    }
+    if (far) {
+      const stone = mixRgb(color, [0, 0, 0], 0.22);
+      p.fill(stone[0], stone[1], stone[2]);
+      for (const rock of seabed.rocks) {
+        drawRock(p, rock, rock.x * width, visHeight - duneHeight(dune, rock.x) + 5);
+      }
+    }
+    p.fill(leaf[0], leaf[1], leaf[2]);
+    for (const plant of seabed.grass) {
+      if (plant.far !== far) continue;
+      const rootY = visHeight - duneHeight(dune, plant.x) + 3;
+      drawGrass(p, plant, plant.x * width, rootY, seabed.sway);
+    }
+    p.fill(color[0], color[1], color[2]);
+    drawDune(p, dune, bounds);
+  }
+}
+
 /**
  * Revived from fish.js/jellyfish.js/piano.js/key.js. Crystals are no longer this
  * Scene's — they are an engine-owned Overlay (ADR 0004); the Scene only chooses
@@ -1488,6 +1964,18 @@ export class UnderwaterScene implements Scene {
       default: true,
     },
     {
+      key: 'lightRays',
+      label: 'Light Rays',
+      type: 'toggle',
+      default: true,
+    },
+    {
+      key: 'seabed',
+      label: 'Seabed',
+      type: 'toggle',
+      default: true,
+    },
+    {
       key: 'waterColor',
       label: 'Water Color',
       type: 'color',
@@ -1497,6 +1985,11 @@ export class UnderwaterScene implements Scene {
 
   private fish: Fish[] = [];
   private jellyfish: Jellyfish[] = [];
+  private schools: School[] = [];
+  /** Every creature, farthest first; rebuilt only when a population changes. */
+  private drawOrder: (Fish | Jellyfish)[] = [];
+  private rays: LightRay[] = [];
+  private seabed: Seabed | null = null;
   private bubbles: Bubble[] = [];
   /** Notes' bubbles, taken in turn: `nextPuff` is always idle or the oldest still rising. */
   private puffs: Bubble[] = [];
@@ -1512,13 +2005,17 @@ export class UnderwaterScene implements Scene {
     const jellyfishCount = Number(ctx.params.jellyfishCount ?? DEFAULT_JELLYFISH_COUNT);
     const bubbleCount = Number(ctx.params.bubbleCount ?? DEFAULT_BUBBLE_COUNT);
 
-    this.fish = Array.from({ length: fishCount }, () => spawnFish(bounds));
+    this.schools = spawnSchools(bounds);
+    this.fish = Array.from({ length: fishCount }, (_, i) => spawnFish(bounds, this.schools, i));
     this.jellyfish = Array.from({ length: jellyfishCount }, () => spawnJellyfish(bounds));
     this.bubbles = Array.from({ length: bubbleCount }, () => spawnAmbientBubble(bounds, false));
     this.puffs = Array.from({ length: PUFF_POOL_SIZE }, newBubble);
     this.nextPuff = 0;
     this.wake = Array.from({ length: WAKE_POOL_SIZE }, newBubble);
     this.submarine = spawnSubmarine(bounds);
+    this.rays = spawnRays();
+    this.seabed = spawnSeabed();
+    this.sortByDepth();
     this.frame = 0;
   }
 
@@ -1529,10 +2026,16 @@ export class UnderwaterScene implements Scene {
     const jellyfishCount = Number(ctx.params.jellyfishCount ?? DEFAULT_JELLYFISH_COUNT);
     this.frame += 1;
 
-    resizePopulation(this.fish, fishCount, () => spawnFish(bounds));
+    const resized = this.fish.length !== fishCount || this.jellyfish.length !== jellyfishCount;
+    resizePopulation(this.fish, fishCount, () => spawnFish(bounds, this.schools, this.fish.length));
     resizePopulation(this.jellyfish, jellyfishCount, () => spawnJellyfish(bounds));
 
-    for (const fish of this.fish) updateFish(fish, this.frame, bounds, speedScale);
+    if (resized) this.sortByDepth();
+
+    for (const school of this.schools) school.phase += 0.006 * speedScale;
+    for (const ray of this.rays) ray.phase += ray.rate;
+    if (this.seabed) this.seabed.sway += 0.018;
+    for (const fish of this.fish) updateFish(fish, this.fish, this.frame, bounds, speedScale);
     for (const jelly of this.jellyfish) updateJellyfish(jelly, bounds, speedScale);
 
     const bubbleCount = Number(ctx.params.bubbleCount ?? DEFAULT_BUBBLE_COUNT);
@@ -1550,23 +2053,46 @@ export class UnderwaterScene implements Scene {
     }
   }
 
+  /** Farthest first, so nearer creatures are drawn over farther ones. */
+  private sortByDepth(): void {
+    this.drawOrder = [...this.fish, ...this.jellyfish].sort(
+      (a, b) => creatureNearness(a) - creatureNearness(b),
+    );
+  }
+
   draw(ctx: SceneContext): void {
     const { p } = ctx;
     const bounds = boundsOf(ctx);
     const waterColor = hexToRgb(String(ctx.params.waterColor ?? DEFAULT_WATER_COLOR));
 
     p.push();
-    drawWaterBackground(p, bounds, waterColor);
+    const scale = sceneScale(ctx);
+    // Crystals and the water's bands are in canvas pixels; the rest is in scene units.
+    const canvas = { width: ctx.width, visHeight: ctx.height - ctx.chromaKeyHeight };
+    drawWaterBackground(p, canvas, waterColor);
+    inSceneUnits(p, scale, () => {
+      if (ctx.params.lightRays !== false) drawRays(p, this.rays, bounds);
+      if (this.seabed && ctx.params.seabed !== false) {
+        drawSeabed(p, this.seabed, bounds, waterColor);
+      }
+    });
 
     // Draw the engine's Crystals here — after the water, before the creatures — so
     // they read as behind the fish/jellyfish (their placement in the original Scene).
     ctx.drawCrystals();
-    // The submarine reads as farther off than the creatures, so it goes behind them.
-    if (this.submarine && ctx.params.submarine !== false)
-      drawSubmarine(p, this.submarine, waterColor);
-    for (const jelly of this.jellyfish) drawJellyfish(p, jelly);
-    for (const fish of this.fish) drawFish(p, fish);
-    drawBubbles(p, [this.bubbles, this.wake, this.puffs], bounds.visHeight);
+    inSceneUnits(p, scale, () => {
+      let submarine = ctx.params.submarine !== false ? this.submarine : null;
+      for (const creature of this.drawOrder) {
+        if (submarine && creatureNearness(creature) > SUB_NEARNESS) {
+          drawSubmarine(p, submarine, waterColor);
+          submarine = null;
+        }
+        if (isJellyfish(creature)) drawJellyfish(p, creature, waterColor);
+        else drawFish(p, creature, waterColor);
+      }
+      if (submarine) drawSubmarine(p, submarine, waterColor);
+      drawBubbles(p, [this.bubbles, this.wake, this.puffs], bounds.visHeight);
+    });
 
     p.pop();
   }
@@ -1609,6 +2135,10 @@ export class UnderwaterScene implements Scene {
   teardown(): void {
     this.fish = [];
     this.jellyfish = [];
+    this.schools = [];
+    this.drawOrder = [];
+    this.rays = [];
+    this.seabed = null;
     this.bubbles = [];
     this.puffs = [];
     this.wake = [];
